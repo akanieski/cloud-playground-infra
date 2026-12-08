@@ -47,7 +47,10 @@ param allowedIps array = []
 @description('Subnet ID where the PEs are provisioned.')
 param subnetId string
 
-@description('Private DNS zone IDs (one list per subresource). Empty list disables that subresource\'s PE.')
+@description('Create all six private endpoints even without DNS zone IDs, for HubTeam-managed DNS registration.')
+param enablePrivateEndpoints bool = false
+
+@description('Private DNS zone IDs (one list per subresource). Empty disables that PE unless enablePrivateEndpoints is true.')
 param blobPrivateDnsZoneIds array = []
 param filePrivateDnsZoneIds array = []
 param queuePrivateDnsZoneIds array = []
@@ -169,7 +172,7 @@ resource blobServices 'Microsoft.Storage/storageAccounts/blobServices@2024-01-01
 // success on the storage private-endpoint fan-out.
 // ------------------------------------------------------------------
 
-module pe_blob '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(blobPrivateDnsZoneIds)) {
+module pe_blob '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(blobPrivateDnsZoneIds)) {
   name: take('pe-${accountName}-blob', 64)
   params: {
     name: 'pe-${accountName}-blob'
@@ -182,7 +185,7 @@ module pe_blob '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(b
   }
 }
 
-module pe_file '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(filePrivateDnsZoneIds)) {
+module pe_file '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(filePrivateDnsZoneIds)) {
   name: take('pe-${accountName}-file', 64)
   params: {
     name: 'pe-${accountName}-file'
@@ -196,7 +199,7 @@ module pe_file '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(f
   dependsOn: [pe_blob]
 }
 
-module pe_queue '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(queuePrivateDnsZoneIds)) {
+module pe_queue '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(queuePrivateDnsZoneIds)) {
   name: take('pe-${accountName}-queue', 64)
   params: {
     name: 'pe-${accountName}-queue'
@@ -210,7 +213,7 @@ module pe_queue '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(
   dependsOn: [pe_file]
 }
 
-module pe_table '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(tablePrivateDnsZoneIds)) {
+module pe_table '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(tablePrivateDnsZoneIds)) {
   name: take('pe-${accountName}-table', 64)
   params: {
     name: 'pe-${accountName}-table'
@@ -224,7 +227,7 @@ module pe_table '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(
   dependsOn: [pe_queue]
 }
 
-module pe_dfs '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(dfsPrivateDnsZoneIds)) {
+module pe_dfs '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(dfsPrivateDnsZoneIds)) {
   name: take('pe-${accountName}-dfs', 64)
   params: {
     name: 'pe-${accountName}-dfs'
@@ -238,7 +241,7 @@ module pe_dfs '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(df
   dependsOn: [pe_table]
 }
 
-module pe_web '../../private_endpoint/v1/private_endpoint.bicep' = if (!empty(webPrivateDnsZoneIds)) {
+module pe_web '../../private_endpoint/v1/private_endpoint.bicep' = if (enablePrivateEndpoints || !empty(webPrivateDnsZoneIds)) {
   name: take('pe-${accountName}-web', 64)
   params: {
     name: 'pe-${accountName}-web'
@@ -260,3 +263,11 @@ output id string = storage.id
 output name string = storage.name
 output blobEndpoint string = storage.properties.primaryEndpoints.blob
 output principalId string = storage.identity.principalId
+output privateEndpointIds array = concat(
+  (enablePrivateEndpoints || !empty(blobPrivateDnsZoneIds)) ? [pe_blob!.outputs.id] : [],
+  (enablePrivateEndpoints || !empty(filePrivateDnsZoneIds)) ? [pe_file!.outputs.id] : [],
+  (enablePrivateEndpoints || !empty(queuePrivateDnsZoneIds)) ? [pe_queue!.outputs.id] : [],
+  (enablePrivateEndpoints || !empty(tablePrivateDnsZoneIds)) ? [pe_table!.outputs.id] : [],
+  (enablePrivateEndpoints || !empty(dfsPrivateDnsZoneIds)) ? [pe_dfs!.outputs.id] : [],
+  (enablePrivateEndpoints || !empty(webPrivateDnsZoneIds)) ? [pe_web!.outputs.id] : []
+)

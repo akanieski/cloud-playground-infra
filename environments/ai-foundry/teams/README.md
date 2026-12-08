@@ -1,0 +1,162 @@
+# HubTeam Deployment and Workload Team deployment
+
+This Bicep-only path separates **ownership**, not just resource groups. It reuses the lab modules without changing the existing Path A defaults. It integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub.
+
+| Resource / operation | HubTeam Deployment | Workload Team deployment |
+|---|---|---|
+| Existing hub VNet and custom DNS server administration | Owns; referenced, not replaced by these templates | Receives hub ID and DNS IPs |
+| Central Azure Private DNS zones and hub links | `hub-team/main.bicep` | No DNS zone or link writes |
+| Hub-side peerings | `hub-team/main.bicep` | No hub-side peering writes |
+| Regional Foundry spokes, routing VNet, subnets, NSGs, public IP | No writes | `workload-team/main.bicep`, `network` phase |
+| Spoke-side hub peerings and direct routing-to-Foundry peerings | No writes | `network` phase |
+| Foundry accounts, backing services, private endpoints | Reads approved endpoint metadata | `services` phase; no DNS zone groups |
+| Endpoint A records in central DNS | `Register-WorkloadDns.ps1` and `dns-records.bicep` | Exports endpoint IDs |
+| Foundry projects, connections, RBAC, capability hosts, models | No writes | `activate` phase |
+| Inbound Application Gateway/WAF, APIM, APIs, managed identity | DNS registration only | APIM in `services`; private lockdown, APIs and AppGW in `activate` |
+
+The Workload entrypoint deploys into the routing RG and targets existing regional network/workload RGs in the **same workload subscription**. The hub VNet and central DNS RG may be in different subscriptions in the same tenant. The HubTeam entrypoint deploys into the central DNS RG and scopes its peering module to the existing hub's RG.
+
+Repeat the HubTeam package for additional hubs, sharing the appropriate central DNS zones. One Workload deployment selects one existing hub and can contain multiple regional spokes; use separate routing RGs/deployment configurations for independently managed hub groups.
+
+## Prerequisites and boundaries
+
+- PowerShell 7, Azure CLI with Bicep **0.46 or newer**. The examples target Azure public cloud.
+- Resource groups, an existing hub, reachable custom DNS servers, and non-overlapping IPAM-approved address spaces. The example uses West US 3 `10.0.0.0/16`, Central US `10.3.0.0/16`, routing `10.2.0.0/16`, and illustrative hub DNS IPs `10.100.0.4/5`. Replace these, subscription placeholders, administrative email, and Entra IDs.
+- A short globally unique `baseName`; generated Storage names must remain at most 24 characters. Regional service names follow the lab conventions. This entrypoint keeps backing dependencies in their Foundry region.
+- Check current Foundry/Agent Service support, service capacity and model quota before deployment. `activate` creates `routing-demo` (`gpt-5-mini`, `2025-08-07`) in each region and `routing-nano` (`gpt-5.4-nano`, `2026-03-17`) in `nanoRegion`. Both use GlobalStandard capacity 10, default filtering and default-version upgrades. Select `miniRegion`/`nanoRegion` from the configured regions and recheck model lifecycle before long-term use.
+- Use a private-connected deployment runner with the correct DNS resolution for activation and data-plane operations. Default service public access is **disabled**. If temporarily enabled, the existing service firewall default-deny and deployer-IP controls still apply.
+- A password-protected listener PFX whose SAN matches the generated gateway hostname, supplied through secure environment variables at activation. Clients must trust a demo self-signed certificate explicitly; production needs a trusted certificate and renewal.
+
+### Custom DNS is a real prerequisite
+
+The HubTeam owns **central Azure Private DNS zones** and links them to the hub VNet. All workload VNets use the HubTeam-provided custom DNS IPs. The custom DNS infrastructure must forward the relevant **public service zones** (for example `openai.azure.com`, `services.ai.azure.com`, `cognitiveservices.azure.com`, `azure-api.net`, the six Storage service zones, `documents.azure.com`, and `search.windows.net`) to an Azure DNS forwarder/resolver in a zone-linked hub.
+
+An Azure-hosted DNS forwarder in that hub can query `168.63.129.16`; an on-premises server needs an Azure forwarder or Private Resolver inbound endpoint, not direct forwarding to that Azure virtual IP. DNS must retain public-name resolution and the service CNAME chain. Permit both UDP/TCP 53 from the spokes to the approved DNS servers and verify forwarding before creating service runtimes. Server/appliance-specific forwarding configuration is intentionally not automated by Bicep.
+
+VNet peering is **not transitive**. This path retains direct routing-VNet-to-regional-spoke peerings for APIM-to-Foundry traffic. Hub peering supplies hub/custom-DNS connectivity; it does not introduce NVA transit, forced egress, route tables, VPN/ExpressRoute gateway transit, or automatic regional failover.
+
+References: [private endpoint custom DNS integration](https://learn.microsoft.com/azure/private-link/private-endpoint-dns-integration), [virtual network peering permissions](https://learn.microsoft.com/azure/virtual-network/virtual-network-manage-peering).
+
+### Permissions
+
+Use separate identities, not subscription Owner for both teams:
+
+- **HubTeam:** DNS write access in the central DNS RG, hub-side peering write access in the hub RG, hub VNet join permission for DNS links, and read access to the approved workload private endpoints. DNS registration reads ARM `customDnsConfigs`; it does not write private endpoint resources.
+- **Workload:** Contributor-equivalent access in its routing, regional network and workload RGs, plus the scoped role-assignment permissions required by the existing Foundry project and APIM backend-access modules. No central DNS write permission is needed.
+- **Both:** peering creation may also require the remote VNet's `read` / `Microsoft.Network/virtualNetworks/peer/action` permissions, scoped to approved VNets. Owning only one side's peering **does not mean zero permissions on the remote VNet**. Have the platform administrator grant the minimal remote peering actions rather than broad remote Network Contributor.
+- Resource-group creation, provider registration and organization-policy approvals remain platform prerequisites, not implicit side effects of either entrypoint.
+
+## Deployment and handoff sequence
+
+Strict DNS separation requires a handshake, not two unattended single-pass deployments:
+
+1. **HubTeam: prepare DNS.** Deploy `hub-team/main.bicep` with existing hub ID/DNS IPs and no spokes yet; export the hub handoff.
+2. **Workload: network.** Create its regional/routing networks and its sides of peering. Export the network handoff.
+3. **HubTeam: connect.** Set `spokeVirtualNetworkIds` in its local parameters from that handoff and redeploy its entrypoint. This creates only the hub sides of peering. Confirm DNS-server reachability and forwarding.
+4. **Workload: services.** Create accounts/backing dependencies, all nine PEs per region, APIM and its PE. Project capability hosts are deferred. Export the services handoff.
+5. **HubTeam: DNS registration.** Read the approved endpoint IDs, discover current private FQDN/IP metadata, review the generated A-record what-if, then apply it. Confirm the full private resolution path from the deployment runner and workload/routing VNets.
+6. **Workload: activate.** Create project connections/RBAC/capability hosts and models, disable public APIM gateway access, configure APIs and AppGW/WAF. Both explicit regional routes and the shared model-selecting endpoint are preserved.
+
+The Foundry account itself can create its implicit capability host during `services`; existing hub connectivity/custom DNS must therefore already be healthy. The final **project** capability host waits until central endpoint DNS is registered.
+
+### Local preparation
+
+Run these examples from this `teams` directory. Create local copies and edit placeholders; `.state` directories and `*.local.bicepparam` are ignored.
+
+```powershell
+Copy-Item .\hub-team\example.bicepparam .\hub-team\hub.local.bicepparam
+Copy-Item .\workload-team\example.bicepparam .\workload-team\workload.local.bicepparam
+New-Item -ItemType Directory -Force .\.state | Out-Null
+$HubDnsSubscription = '<central-dns-subscription-id>'
+$WorkloadSubscription = '<workload-subscription-id>'
+$DnsRg = '<central-dns-resource-group>'
+$RoutingRg = 'rg-routing-tier'
+```
+
+### HubTeam: initial deployment
+
+```powershell
+az deployment group what-if --subscription $HubDnsSubscription --resource-group $DnsRg `
+  --parameters .\hub-team\hub.local.bicepparam
+az deployment group create --subscription $HubDnsSubscription --resource-group $DnsRg `
+  --name hub-foundry-dns --parameters .\hub-team\hub.local.bicepparam
+.\Export-Handoff.ps1 -SubscriptionId $HubDnsSubscription -ResourceGroupName $DnsRg `
+  -DeploymentName hub-foundry-dns -Path .\.state\hub.handoff.json
+```
+
+Give the hub ID and DNS server IPs from this handoff to the Workload team; use them in its local parameters. Keep the DNS subscription/RG and zone-ID list for the HubTeam DNS registration step.
+
+### Workload: network, then hand back the spoke IDs
+
+The wrapper compiles parameters, checks region selection/DNS inputs and certificate prerequisites, runs what-if, and refuses deletes. **Without `-Apply`, it only previews.** It does not modify global Azure CLI defaults.
+
+```powershell
+.\workload-team\Deploy-Workload.ps1 -SubscriptionId $WorkloadSubscription `
+  -ResourceGroupName $RoutingRg -ParametersFile .\workload-team\workload.local.bicepparam `
+  -Phase network -Apply
+```
+
+The wrapper prints the actual timestamped deployment name. Export that name, not a guessed one:
+
+```powershell
+.\Export-Handoff.ps1 -SubscriptionId $WorkloadSubscription -ResourceGroupName $RoutingRg `
+  -DeploymentName '<printed-network-deployment-name>' -Path .\.state\workload-network.handoff.json
+```
+
+The HubTeam now copies `spokeVirtualNetworkIds` from the network handoff into its `hub.local.bicepparam`, reviews what-if, and repeats its deployment. Do not start `services` until both peering directions and custom DNS are working.
+
+### Workload: services
+
+**First APIM creation only:** add `-BootstrapApim`, because Standard v2 requires public gateway access during initial creation before its PE is established. No AppGW is created in this phase; the service-level Entra policy is installed and no inference APIs are created yet. Close this bootstrap window promptly after DNS registration. On subsequent `services` runs, **omit `-BootstrapApim`**; the default is false and never silently reopens an activated private gateway.
+
+```powershell
+.\workload-team\Deploy-Workload.ps1 -SubscriptionId $WorkloadSubscription `
+  -ResourceGroupName $RoutingRg -ParametersFile .\workload-team\workload.local.bicepparam `
+  -Phase services -BootstrapApim -Apply
+.\Export-Handoff.ps1 -SubscriptionId $WorkloadSubscription -ResourceGroupName $RoutingRg `
+  -DeploymentName '<printed-services-deployment-name>' -Path .\.state\workload-services.handoff.json
+```
+
+For two regions, the exported manifest contains **19 endpoint IDs**: nine per regional workload and one APIM endpoint. `Export-Handoff.ps1` combines the root and regional deployment outputs; use it rather than exporting only `outputs.handoff.value`.
+
+### HubTeam: register endpoint DNS
+
+Transfer only the reviewed handoff JSON, not credentials. Run under the HubTeam identity:
+
+```powershell
+.\hub-team\Register-WorkloadDns.ps1 -HubHandoffFile .\.state\hub.handoff.json `
+  -WorkloadHandoffFiles .\.state\workload-services.handoff.json
+# Review hub-team\.state\dns-records.whatif.json, then explicitly apply:
+.\hub-team\Register-WorkloadDns.ps1 -HubHandoffFile .\.state\hub.handoff.json `
+  -WorkloadHandoffFiles .\.state\workload-services.handoff.json -Apply
+```
+
+The script requires successful, approved PEs and DNS metadata, accepts only the central zone IDs from the matching hub contract, aggregates duplicate FQDN IPs, and rejects invalid/unmapped records. It never uses public DNS as a fallback. It also refuses to overwrite an existing A record not marked `managedBy=foundry-hub-team`; adoption/migration must be reviewed separately. If Azure supplies no `customDnsConfigs`, stop and provide independently reviewed parameters to `dns-records.bicep`.
+
+These are **HubTeam-managed static A records**, not automatic workload zone groups. Re-export/register after PE replacement or address changes, before activation. Supply all endpoints contributing to a shared FQDN in the same run. Old records for removed endpoints are not automatically deleted; the HubTeam owns reviewed cleanup.
+
+### Workload: activate
+
+Get the generated public-IP FQDN from `pip-routing-tier` and supply a matching certificate. Read PFX/password from your secret store into process-local `APPGW_CERTIFICATE_DATA` (base64 PFX) and `APPGW_CERTIFICATE_PASSWORD`; do not paste them into tracked parameter files, shell history, or handoffs.
+
+```powershell
+.\workload-team\Deploy-Workload.ps1 -SubscriptionId $WorkloadSubscription `
+  -ResourceGroupName $RoutingRg -ParametersFile .\workload-team\workload.local.bicepparam `
+  -Phase activate -Apply
+```
+
+The runner deletes its compiled parameter file in `finally`, including on failure. Clear the two process environment variables after use. Export the successful activation handoff for gateway/project endpoints. Validate Entra authorization, private APIM blocking, AppGW backend health, both regional/model routes and SSE from an approved client before declaring the environment ready. GlobalStandard chooses regional endpoints, not guaranteed regional inference compute residency.
+
+## Existing environments and source validation
+
+This is **not an automatic migration** of the existing sandbox. Resource conditions disabled in incremental deployments do not delete previously deployed DNS zones, links, or PE zone groups. Do not run these examples against live RGs expecting ownership to move automatically. Review naming, state, old DNS ownership, subnet injection, peerings and a no-outage migration plan separately. Do not delete an injected agent subnet or retry a failed capability-host deployment blindly.
+
+Do not run the lab's `routing/bicep/connectivity.bicep` on this team-owned path: it intentionally creates routing-local DNS zones for the standalone lab. Likewise, keep `managePrivateDnsZones=false`, `managePrivateDnsZoneGroups=false`, and APIM `managePrivateDnsZone=false` in this path.
+
+Run the focused local checks (no Azure deployment or sign-in required):
+
+```powershell
+.\tests\Test-TeamDeployments.ps1
+```
+
+They compile both entrypoints and example parameters, verify the compiled DNS/staging ownership switches and legacy defaults, and exercise DNS handoff conversion/export, including malformed metadata and multi-region endpoint aggregation. Live what-if, RBAC, DNS forwarding and activation still require your actual hub IDs, DNS servers, permissions and region capacity.

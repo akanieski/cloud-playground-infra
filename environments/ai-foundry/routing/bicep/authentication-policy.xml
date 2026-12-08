@@ -1,0 +1,19 @@
+<policies>
+  <inbound>
+    <validate-azure-ad-token tenant-id="{tenant-id}" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="A valid authorized Entra token is required.">
+      <audiences>
+        <audience>https://cognitiveservices.azure.com</audience>
+      </audiences>
+      <required-claims>
+        <claim name="oid" match="any">
+          <value>{operator-id}</value>
+        </claim>
+      </required-claims>
+    </validate-azure-ad-token>
+  </inbound>
+  <backend>
+    <forward-request timeout="120" buffer-response="false" />
+  </backend>
+  <outbound />
+  <on-error />
+</policies>

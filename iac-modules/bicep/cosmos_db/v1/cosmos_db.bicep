@@ -114,3 +114,4 @@ output id string = cosmos.id
 output name string = cosmos.name
 output documentEndpoint string = cosmos.properties.documentEndpoint
 output principalId string = cosmos.identity.principalId
+output privateEndpointId string = pe.outputs.id

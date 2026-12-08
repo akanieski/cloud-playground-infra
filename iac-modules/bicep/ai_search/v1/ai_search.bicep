@@ -103,3 +103,4 @@ output id string = search.id
 output name string = search.name
 output endpoint string = 'https://${search.name}.search.windows.net'
 output principalId string = search.identity.principalId
+output privateEndpointId string = pe.outputs.id

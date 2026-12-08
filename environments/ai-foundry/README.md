@@ -16,6 +16,8 @@ Every command is PowerShell 7. Multi-line blocks are wrapped in `. { … }`, so 
 ## Contents
 
 - [Architecture](#architecture)
+- [HubTeam and Workload Team deployments](teams/README.md)
+- [Optional regional routing tier](#optional-regional-routing-tier)
 - [Prerequisites](#prerequisites)
 - [Before you deploy](#before-you-deploy): public or private path, regions, existing networking
 - [Session helpers](#session-helpers)
@@ -40,6 +42,56 @@ Source: [`assets/architecture.drawio`](assets/architecture.drawio). Path B also 
 | Workload | `rg-ai-foundry-workload-dev-westus3` | Foundry account (`AIServices`, injected into the agent subnet) and project; Storage account, Cosmos DB (NoSQL), and AI Search (`standard`); 9 private endpoints; 3 Entra ID connections, the capability hosts, and the project identity's [role assignments](#rbac-roster) |
 
 Every service has key-based auth disabled and uses a system-assigned managed identity. Public network access stays enabled behind a default-deny firewall that allows only your IP, so you can manage the lab from your machine. [Harden](#harden) closes it.
+
+### Optional regional routing tier
+
+For separate Networking/HubTeam and Workload Team ownership with existing custom DNS, use the [team-owned Bicep deployments](teams/README.md). That staged path keeps central DNS and hub-side peerings out of the Workload deployment. The standalone lab instructions below retain their original DNS ownership and defaults.
+
+The additive [`routing/bicep/`](routing/bicep/) templates implement an HTTPS Application Gateway **WAF_v2** listener in front of **API Management Standard v2**, with explicit regional model-inference routes. They do not change the default Path A deployment.
+
+- Use a separate routing resource group (`rg-routing-tier`) and VNet (`10.2.0.0/16`). The routing VNet has dedicated Application Gateway (`10.2.0.0/24`), APIM outbound-integration (`10.2.1.0/24`, delegated to `Microsoft.Web/serverFarms`), and private-endpoint (`10.2.2.0/24`) subnets.
+- Deploy each regional base and workload independently. Preserve the existing West US 3 `10.0.0.0/16` network. For the approved Central US foundation, override **both** `vnetAddressSpace` to `['10.3.0.0/16']` and `subnetAddressPrefixes` to `{ cognitive_pep: ['10.3.1.0/24'], storage_pep: ['10.3.2.0/24'], cosmos_pep: ['10.3.3.0/24'], search_pep: ['10.3.4.0/24'], agent: ['10.3.10.0/24'] }`. The existing five subnet defaults remain unchanged when this parameter is omitted. Regional VNet address spaces must not overlap. The earlier, partial East US 2 attempt reserves `10.1.0.0/16` and is not an active gateway backend.
+- Deploy `network.bicep`, then `apim.bicep`. APIM initially requires `bootstrapPublicAccess=true`; after its `Gateway` private endpoint is approved, redeploy with `false` (the default) to disable public gateway access. Supply a valid publisher email; it is administrative metadata, not client authentication.
+- Deploy `connectivity.bicep` with the actual regional VNet IDs, Foundry custom-subdomain labels, and OpenAI private-endpoint IP addresses. It creates bidirectional peerings and a routing-owned `privatelink.openai.azure.com` zone containing both regional records. Do not link multiple zones with this same name to the routing VNet. Regional DNS zones remain independently owned.
+- Deploy `model.bicep` in each workload RG. It creates `routing-demo`: `gpt-5-mini`, version `2025-08-07`, GlobalStandard capacity 10, `Microsoft.DefaultV2` filtering, and automatic upgrade when a new default is available. Verify model availability and quota before deploying.
+- Deploy `backend-access.bicep` in each workload RG to grant the APIM managed identity **Cognitive Services OpenAI User** on that Foundry account. Then deploy `apis.bicep` with the approved tenant/operator IDs and discovered OpenAI endpoints. The service-level Entra policy is installed before the APIs exist, so no unauthenticated provisioning window is introduced.
+- Deploy `appgateway.bicep` with the routing subnet/public IP, APIM hostname, public listener hostname, and a certificate whose SAN matches it. Certificate data/password are secure parameters: never commit private keys, PFX files, or secret parameter files. The demo uses a short-lived self-signed certificate that clients must explicitly trust; production needs a publicly trusted certificate and managed renewal.
+
+The regional APIs expose only `POST /<region>/openai/deployments/routing-demo/chat/completions`; the active pair is `/westus3/...` and `/centralus/...`. Both routes passed authenticated live inference and SSE-response checks with `gpt-5-mini`. APIM validates the Entra tenant, Cognitive Services token audience, and approved operator object ID, then replaces client authorization with its own managed-identity token. API keys do not authorize callers. The backend API version is pinned to `2024-10-21`; response buffering is disabled for streaming. Request/response body logging is not enabled. Application Gateway uses a Prevention-mode OWASP 3.2 WAF policy and validates APIM's backend TLS certificate normally.
+
+#### Model-based routing
+
+The additive `model-routing.bicep` template exposes `POST /openai/v1/chat/completions`. It selects a fixed regional backend using the request body's case-sensitive `model` field, not a caller-supplied region header or query parameter:
+
+| Request `model` | Regional endpoint | Deployment |
+|---|---|---|
+| `gpt-5-mini` | West US 3 | Existing `routing-demo` (`2025-08-07`) |
+| `gpt-5.4-nano` | Central US | `routing-nano` (`2026-03-17`) |
+
+First deploy `model.bicep` in the Central US workload RG with `name=routing-nano`, `modelName=gpt-5.4-nano`, and `modelVersion=2026-03-17`. Its unchanged defaults still create the original `routing-demo` model. Both deployments use GlobalStandard capacity 10, `Microsoft.DefaultV2`, and automatic default-version upgrades. Verify live availability, quota, and lifecycle before creating a model.
+
+Deploy `model-routing.bicep` only after `apis.bicep` has installed the service-level Entra authorization policy. Supply `mini` and `nano` objects containing `model`, `region`, `accountName`, `endpoint`, and `deploymentName` using the mapping above and the discovered OpenAI endpoints. The API has no default backend: its policy must select one of the allowlisted mappings. It inherits the global authorization policy and uses the same APIM managed identity and existing account-scoped roles.
+
+For example, send this JSON to the HTTPS gateway endpoint with an authorized Cognitive Services bearer token, `Content-Type: application/json`, and the demo certificate explicitly trusted:
+
+```json
+{
+  "model": "gpt-5-mini",
+  "messages": [{"role": "user", "content": "Reply with ROUTE_OK."}],
+  "max_completion_tokens": 256,
+  "reasoning_effort": "minimal"
+}
+```
+
+Changing `model` to `gpt-5.4-nano` selects Central US; use `reasoning_effort: "low"` for that model. APIM rewrites only the model alias to the actual deployment name and forwards to Azure OpenAI's v1 chat-completions endpoint. This is internal forwarding, not an HTTP redirect. Missing, non-string, or unknown model names return a structured HTTP 400; malformed JSON also returns HTTP 400 when it reaches APIM. Non-JSON content types return HTTP 415. The WAF may reject malformed content earlier. Unmatched query parameters are dropped, request/response bodies are not logged, and response headers `X-Routing-Region`, `X-Routing-Backend`, and `X-Routing-Model` identify the selected route. Streaming uses the same selection and remains unbuffered. This endpoint supports chat completions only, not the entire OpenAI API.
+
+Both original regional URLs and their `routing-demo` deployments remain unchanged. Unknown models never fall back to another region; this does not add failover. GlobalStandard still does not guarantee regional inference compute residency. The Central US nano deployment adds pay-per-token usage charges. At the December 2026 availability check, the catalog lists `gpt-5.4-nano` version `2026-03-17` retirement on September 21, 2027; recheck before longer-term use.
+
+This proves independent **regional endpoints**, not inference compute residency: GlobalStandard can process requests globally. There is no state replication, automatic regional failover, Firewall/NVA, or forced agent Internet egress in these templates. Foundry backing dependencies and capability hosts remain separate in each region. APIM Standard v2, WAF_v2, duplicate regional dependencies, private endpoints, and cross-region traffic incur additional charges.
+
+**Partial East US 2 attempt:** East US 2 rejected new Standard Search provisioning with `InsufficientResourcesAvailable`, despite available subscription quota. Its approved dedicated Search replacement was created in East US, with a private endpoint in East US 2. Azure subsequently failed the East US 2 Foundry account's implicit capability host with an internal managed-environment error. The approved recovery is a clean Central US foundation, not a blind retry of the partially injected subnet. The partial East US 2 resources and East US Search replacement remain separate from the active design and may incur charges; they are retained pending an explicit cleanup decision. Do not treat the failed deployment as an automatic rollback, delete its agent subnet blindly, or share its Search service with the Central US workload.
+
+References: [APIM outbound integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound), [APIM private endpoints](https://learn.microsoft.com/azure/api-management/private-endpoint), and [APIM v2 tier capabilities](https://learn.microsoft.com/azure/api-management/v2-service-tiers-overview).
 
 ### DNS zones and private endpoints
 

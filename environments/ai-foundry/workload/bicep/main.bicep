@@ -65,6 +65,12 @@ param dnsResourceGroupName string = ''
 @description('Subscription ID that owns the private DNS zones. Blank (default) = same subscription as the workload deploy. Set to a different subscription ID when DNS zones live in a central connectivity / hub subscription (enterprise CAF: platform team owns DNS centrally in a hub sub; workload deploys land in a spoke sub in the same tenant). Cross-tenant is NOT supported by Azure private DNS.')
 param dnsSubscriptionId string = ''
 
+@description('Register PE zone groups from this deployment. Disable when HubTeam registers central DNS separately.')
+param managePrivateDnsZoneGroups bool = true
+
+@description('Deploy project, connections, RBAC and capability host. Disable until HubTeam has registered endpoint DNS.')
+param deployFoundryProject bool = true
+
 // --- Name overrides (blank = derive from baseName/environment/location) ---
 
 @description('VNet name. Blank = convention.')
@@ -250,6 +256,8 @@ resource searchDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing =
   scope: resourceGroup(dnsSubForId, effectiveDnsRg)
 }
 
+var cognitiveDnsZoneIds = [for i in range(0, length(cognitivePrivateDnsZoneNames)): cognitiveDnsZones[i].id]
+
 // ----------------------------------------------------------------------------
 // Data-plane services (all with IP allowlist + private endpoint).
 // ----------------------------------------------------------------------------
@@ -271,12 +279,13 @@ module storage '../../../../iac-modules/bicep/storage_account/v1/storage_account
 
     subnetId: snetStorage.id
 
-    blobPrivateDnsZoneIds:  [storageDnsZones[0].id]
-    filePrivateDnsZoneIds:  [storageDnsZones[1].id]
-    queuePrivateDnsZoneIds: [storageDnsZones[2].id]
-    tablePrivateDnsZoneIds: [storageDnsZones[3].id]
-    dfsPrivateDnsZoneIds:   [storageDnsZones[4].id]
-    webPrivateDnsZoneIds:   [storageDnsZones[5].id]
+    enablePrivateEndpoints: true
+    blobPrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[0].id] : []
+    filePrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[1].id] : []
+    queuePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[2].id] : []
+    tablePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[3].id] : []
+    dfsPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[4].id] : []
+    webPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[5].id] : []
   }
 }
 
@@ -295,7 +304,7 @@ module cosmos '../../../../iac-modules/bicep/cosmos_db/v1/cosmos_db.bicep' = {
     ipRangeFilter: allowedIps
 
     subnetId: snetCosmos.id
-    privateDnsZoneIds: [cosmosDnsZone.id]
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? [cosmosDnsZone.id] : []
   }
 }
 
@@ -315,7 +324,7 @@ module search '../../../../iac-modules/bicep/ai_search/v1/ai_search.bicep' = {
     allowedIps: allowedIps
 
     subnetId: snetSearch.id
-    privateDnsZoneIds: [searchDnsZone.id]
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? [searchDnsZone.id] : []
   }
 }
 
@@ -344,7 +353,7 @@ module cognitive '../../../../iac-modules/bicep/cognitive_account/v1/cognitive_a
     networkAclsIpRules: allowedIps
 
     subnetId: snetCognitive.id
-    privateDnsZoneIds: [for i in range(0, length(cognitivePrivateDnsZoneNames)): cognitiveDnsZones[i].id]
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? cognitiveDnsZoneIds : []
 
     agentSubnetId: snetAgent.id
   }
@@ -354,7 +363,7 @@ module cognitive '../../../../iac-modules/bicep/cognitive_account/v1/cognitive_a
 // Foundry project + BYO connections + RBAC + capability hosts.
 // ----------------------------------------------------------------------------
 
-module foundryProject '../../../../iac-modules/bicep/foundry_project/v1/foundry_project.bicep' = {
+module foundryProject '../../../../iac-modules/bicep/foundry_project/v1/foundry_project.bicep' = if (deployFoundryProject) {
   name: 'deploy-foundry-project'
   params: {
     baseName: baseName
@@ -392,4 +401,9 @@ output storageLocation string = effectiveStorageLocation
 output cosmosLocation string = effectiveCosmosLocation
 output aiSearchLocation string = effectiveAiSearchLocation
 output cognitiveAccountName string = cognitive.outputs.name
-output foundryProjectEndpoint string = foundryProject.outputs.foundryProjectEndpoint
+output foundryProjectEndpoint string = deployFoundryProject ? foundryProject!.outputs.foundryProjectEndpoint : ''
+output privateEndpointIds array = concat(storage.outputs.privateEndpointIds, [
+  cognitive.outputs.privateEndpointId
+  cosmos.outputs.privateEndpointId
+  search.outputs.privateEndpointId
+])

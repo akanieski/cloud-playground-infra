@@ -128,3 +128,4 @@ output id string = account.id
 output name string = account.name
 output endpoint string = account.properties.endpoint
 output principalId string = account.identity.principalId
+output privateEndpointId string = pe.outputs.id
