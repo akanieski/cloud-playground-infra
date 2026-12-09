@@ -43,6 +43,22 @@ Azure may omit `customDnsConfigs` when an existing endpoint already has a DNS zo
 
 On the temporary Linux probe, `tests/verify-hub-dns.py --server <inbound-ip> --records <central-records.json> --public-records <nic-fqdns.json>` checks private records and actual service hostnames over UDP/TCP, public-name resolution and HTTPS port reachability. It needs Python 3 and `dig`. Both JSON files are arrays: central records use `{ "zoneName": "...", "name": "...", "ipAddresses": ["..."] }`; public records use `{ "name": "<actual-fqdn>", "ipAddresses": ["..."] }` from approved endpoint NIC IP configurations' `privateLinkConnectionProperties.fqdns` and `privateIPAddress` (additional NIC read access is needed). Do not infer public names by stripping `privatelink.`: Storage web endpoints, for example, include an actual `zN` label. The probe does not change machine or VNet DNS settings.
 
+### Existing-workload DNS cutover
+
+Adding the hub is not the cutover. Schedule the following migration separately; do not rerun whole network templates against injected agent/APIM subnets.
+
+1. **Both teams:** approve a maintenance window, including Application Gateway downtime. Snapshot each approved VNet's DNS, subnets and peerings, record current gateway health, and establish successful inference/authentication/streaming baselines. Confirm probe capacity and quota before changing DNS.
+2. **HubTeam:** verify connected hub peerings, current endpoint A records, private/public service-name resolution and UDP/TCP 53 reachability to the resolver. Keep the hub VNet on Azure-provided DNS; do not point it at its own inbound endpoint.
+3. **Workload:** change only the approved regional VNets' custom DNS settings to the hub resolver addresses, validating each stage, then change the routing VNet. Preserve existing endpoint zone groups and direct routing-to-region peerings for rollback. New VMs can prove DHCP-inherited DNS; existing consumers may need a service-specific refresh. An explicit `dig @<resolver>` query alone does not prove that a consumer adopted the VNet setting.
+4. **Workload:** stop and start Application Gateway after changing its VNet DNS, then confirm it is Running with Healthy backends. This interrupts gateway traffic. For this solution's APIM Standard v2, the resource provider reports that the classic `apply-network-updates` action is unnecessary for DNS propagation and rejects it with `OperationNotAllowedForV2Tier`; do not repeatedly invoke that action or redeploy the service to force a refresh.
+5. **Both teams:** verify actual service FQDNs, public DNS and private HTTPS reachability from each network, then repeat both regional and model-selecting inference routes, authentication rejection cases and complete SSE checks. These tests do not establish that an existing managed agent runtime refreshed its DNS; validate the real agent separately when one is in use, without deleting capability hosts as a DNS-refresh mechanism. Remove all temporary probe resources, compare final subnet/peering settings with the snapshots, and retain rollback evidence.
+
+For rollback, restore only the original VNet DNS lists and repeat the required consumer refresh, including Application Gateway stop/start, before rerunning acceptance checks. Do not remove central DNS records or old zone groups during the migration.
+
+If a regional VM probe is unavailable, an approved temporary Azure Container Instance can test resolver reachability from a dedicated subnet. Its custom DNS configuration is explicit, **not DHCP-inheritance evidence**. Azure also appends `168.63.129.16` to container DNS settings, so record the actual configuration and test the hub directly as well as system resolution. Remove the container and its temporary subnet afterward.
+
+References: [Application Gateway DNS and stop/start requirements](https://learn.microsoft.com/azure/application-gateway/configuration-infrastructure#dns-servers-for-name-resolution), [APIM Standard v2 outbound integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound), [container custom DNS behavior](https://learn.microsoft.com/azure/container-instances/container-instances-custom-dns).
+
 ## Prerequisites and boundaries
 
 - PowerShell 7, Azure CLI with Bicep **0.46 or newer**. The examples target Azure public cloud.
