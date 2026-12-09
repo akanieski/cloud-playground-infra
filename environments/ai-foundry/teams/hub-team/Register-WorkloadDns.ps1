@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][string] $HubHandoffFile,
     [Parameter(Mandatory)][string[]] $WorkloadHandoffFiles,
     [string] $StateDirectory = (Join-Path $PSScriptRoot '.state'),
+    [switch] $ReadExistingZoneGroups,
     [switch] $Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -40,7 +41,13 @@ $endpoints = @(
             throw "Invalid private endpoint ID: $id"
         }
         $endpointSubscription = $Matches[1]
-        Invoke-AzureJson rest --method get --subscription $endpointSubscription --url "$id`?api-version=2024-05-01"
+        $endpoint = Invoke-AzureJson rest --method get --subscription $endpointSubscription --url "$id`?api-version=2024-05-01"
+        if (!$endpoint.properties.customDnsConfigs.Count -and $ReadExistingZoneGroups) {
+            Write-Host "Reading existing Azure-managed DNS zone-group metadata for $id"
+            $groups = Invoke-AzureJson rest --method get --subscription $endpointSubscription --url "$id/privateDnsZoneGroups?api-version=2024-05-01"
+            $endpoint.properties.customDnsConfigs = @(ConvertFrom-PrivateDnsZoneGroups -ZoneGroups @($groups.value))
+        }
+        $endpoint
     }
 )
 $records = @(ConvertTo-PrivateDnsRecords -Endpoints $endpoints -ZoneNames $zoneNames)

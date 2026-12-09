@@ -1,6 +1,6 @@
 # HubTeam Deployment and Workload Team deployment
 
-This Bicep-only path separates **ownership**, not just resource groups. It reuses the lab modules without changing the existing Path A defaults. It integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub.
+This Bicep-only path separates **ownership**, not just resource groups. It reuses the lab modules without changing the existing Path A defaults. The default entrypoint integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub. An optional sandbox bootstrap is described below.
 
 For a high-level outline of each team's scope, inputs and handoffs, start with the [Hub and workload deployment overview](../DEPLOYMENT-OVERVIEW.md).
 
@@ -19,6 +19,29 @@ For a high-level outline of each team's scope, inputs and handoffs, start with t
 The Workload entrypoint deploys into the routing RG and targets existing regional network/workload RGs in the **same workload subscription**. The hub VNet and central DNS RG may be in different subscriptions in the same tenant. The HubTeam entrypoint deploys into the central DNS RG and scopes its peering module to the existing hub's RG.
 
 Repeat the HubTeam package for additional hubs, sharing the appropriate central DNS zones. One Workload deployment selects one existing hub and can contain multiple regional spokes; use separate routing RGs/deployment configurations for independently managed hub groups.
+
+## Optional sandbox hub bootstrap
+
+When no existing hub is available, [`hub-team/bootstrap.bicep`](hub-team/bootstrap.bicep) creates a dedicated hub VNet, a delegated resolver subnet, and Azure DNS Private Resolver with one **static inbound endpoint**. It then invokes the normal HubTeam entrypoint to create central zones, hub links and optional hub-side peerings. The existing-hub path remains unchanged.
+
+The example defaults are `10.4.0.0/16`, inbound subnet `10.4.0.0/28`, and resolver IP `10.4.0.4`. Review IPAM and regional availability first. Create an empty, dedicated hub RG in the chosen region, then review what-if before applying:
+
+```powershell
+az deployment group what-if --subscription $HubDnsSubscription --resource-group $DnsRg `
+  --template-file .\hub-team\bootstrap.bicep
+az deployment group create --subscription $HubDnsSubscription --resource-group $DnsRg `
+  --name hub-bootstrap --template-file .\hub-team\bootstrap.bicep
+```
+
+Export its `handoff` using `Export-Handoff.ps1`. The managed inbound IP supplies the custom DNS server address expected by Workload parameters. No outbound resolver endpoint/ruleset is created; those are unnecessary for this Azure-only centralized resolution scenario. External/on-premises DNS forwarding would need separate design. Resolver endpoints incur ongoing charges.
+
+For an existing workload, use the actual deployed VNet/endpoint IDs rather than rerunning the Workload network/services phases. Complete both peering sides using narrowly scoped child-resource deployments, populate central records, and validate DNS explicitly against the resolver IP **without changing existing VNet DNS settings or removing old zone groups**. DNS cutover is a separate approved migration.
+
+Azure may omit `customDnsConfigs` when an existing endpoint already has a DNS zone group. For that explicit adoption case, `Register-WorkloadDns.ps1 -ReadExistingZoneGroups` reads the endpoint's Azure-managed zone-group A-record metadata instead. It requires successful groups/configurations/records with matching FQDNs; it never queries public DNS or changes the existing group. The HubTeam identity additionally needs read access to these endpoint child resources.
+
+[`tests/dns-probe.bicep`](tests/dns-probe.bicep) is an **optional temporary test VM**, not part of hub bootstrap. It needs a separately approved existing subnet, VM size and SSH public key. Its NIC NSG denies all inbound traffic; its public IP supplies outbound connectivity for Azure Run Command. Explicit DNS queries can test the hub before cutover. Remove its VM, OS disk, NIC, public IP and NSG after testing; do not delete the hub RG. VM/disk/IP charges apply while it exists.
+
+On the temporary Linux probe, `tests/verify-hub-dns.py --server <inbound-ip> --records <central-records.json> --public-records <nic-fqdns.json>` checks private records and actual service hostnames over UDP/TCP, public-name resolution and HTTPS port reachability. It needs Python 3 and `dig`. Both JSON files are arrays: central records use `{ "zoneName": "...", "name": "...", "ipAddresses": ["..."] }`; public records use `{ "name": "<actual-fqdn>", "ipAddresses": ["..."] }` from approved endpoint NIC IP configurations' `privateLinkConnectionProperties.fqdns` and `privateIPAddress` (additional NIC read access is needed). Do not infer public names by stripping `privatelink.`: Storage web endpoints, for example, include an actual `zN` label. The probe does not change machine or VNet DNS settings.
 
 ## Prerequisites and boundaries
 
@@ -133,7 +156,7 @@ Transfer only the reviewed handoff JSON, not credentials. Run under the HubTeam 
   -WorkloadHandoffFiles .\.state\workload-services.handoff.json -Apply
 ```
 
-The script requires successful, approved PEs and DNS metadata, accepts only the central zone IDs from the matching hub contract, aggregates duplicate FQDN IPs, and rejects invalid/unmapped records. It never uses public DNS as a fallback. It also refuses to overwrite an existing A record not marked `managedBy=foundry-hub-team`; adoption/migration must be reviewed separately. If Azure supplies no `customDnsConfigs`, stop and provide independently reviewed parameters to `dns-records.bicep`.
+The script requires successful, approved PEs and DNS metadata, accepts only the central zone IDs from the matching hub contract, aggregates duplicate FQDN IPs, and rejects invalid/unmapped records. It never uses public DNS as a fallback. It also refuses to overwrite an existing A record not marked `managedBy=foundry-hub-team`; adoption/migration must be reviewed separately. If Azure supplies no `customDnsConfigs`, explicitly opt into reading ready existing zone-group metadata with `-ReadExistingZoneGroups`, or stop and provide independently reviewed parameters to `dns-records.bicep`.
 
 These are **HubTeam-managed static A records**, not automatic workload zone groups. Re-export/register after PE replacement or address changes, before activation. Supply all endpoints contributing to a shared FQDN in the same run. Old records for removed endpoints are not automatically deleted; the HubTeam owns reviewed cleanup.
 

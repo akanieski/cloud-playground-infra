@@ -12,7 +12,7 @@ resource zones 'Microsoft.Network/privateDnsZones@2024-06-01' existing = [for re
   name: record.zoneName
 }]
 
-resource aRecords 'Microsoft.Network/privateDnsZones/A@2024-06-01' = [for (record, i) in records: {
+resource endpointRecords 'Microsoft.Network/privateDnsZones/A@2024-06-01' = [for (record, i) in records: {
   parent: zones[i]
   name: record.name
   properties: {

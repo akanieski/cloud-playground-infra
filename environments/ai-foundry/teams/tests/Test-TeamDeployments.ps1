@@ -30,7 +30,7 @@ function New-TestEndpoint([string] $Fqdn, [string[]] $Addresses = @('10.0.1.5'))
     }
 }
 try {
-    foreach ($name in @('hub-team\main', 'hub-team\dns-records', 'workload-team\main')) {
+    foreach ($name in @('hub-team\main', 'hub-team\dns-records', 'hub-team\bootstrap', 'tests\dns-probe', 'workload-team\main')) {
         $out = Join-Path $state "$($name.Replace('\', '-')).json"
         & az bicep build --file (Join-Path $teams "$name.bicep") --outfile $out --only-show-errors
         if ($LASTEXITCODE -ne 0) { throw "Compilation failed: $name" }
@@ -41,6 +41,11 @@ try {
     }
     $workload = Get-Content (Join-Path $state 'workload-team-main.json') -Raw | ConvertFrom-Json -AsHashtable
     $hub = Get-Content (Join-Path $state 'hub-team-main.json') -Raw | ConvertFrom-Json -AsHashtable
+    $dns = Get-Content (Join-Path $state 'hub-team-dns-records.json') -Raw | ConvertFrom-Json -AsHashtable
+    $recordResource = @(Get-TemplateResources $dns | Where-Object type -eq 'Microsoft.Network/privateDnsZones/A')[0]
+    foreach ($propertyCopy in $recordResource.properties.copy) {
+        Assert-True ($propertyCopy.name -ne $recordResource.copy.name) 'ARM resource and property copy names must not collide'
+    }
     Assert-True (!$workload.resources.regionalNetworks.properties.parameters.managePrivateDnsZones.value) 'Workload must not create DNS zones'
     Assert-True (!$workload.resources.services.properties.parameters.managePrivateDnsZoneGroups.value) 'Workload must not write zone groups'
     Assert-True (!$workload.resources.services.properties.parameters.deployFoundryProject.value) 'Projects must wait for central DNS'
@@ -66,6 +71,13 @@ try {
     Assert-True ($workload.resources.appGateway.condition.Contains("'activate'")) 'Gateway activation phase is not gated'
     $hubWrites = @(Get-TemplateResources $hub | Where-Object { !$_.existing -and $_.type -ne 'Microsoft.Resources/deployments' })
     Assert-True (@($hubWrites | Where-Object { $_.type -notlike 'Microsoft.Network/privateDnsZones*' }).Count -eq 0) 'Hub must not deploy workload resources'
+    $bootstrap = Get-Content (Join-Path $state 'hub-team-bootstrap.json') -Raw | ConvertFrom-Json -AsHashtable
+    $bootstrapResources = @(Get-TemplateResources $bootstrap)
+    Assert-True (@($bootstrapResources | Where-Object type -eq 'Microsoft.Network/dnsResolvers/inboundEndpoints').Count -eq 1) 'Bootstrap requires one inbound endpoint'
+    Assert-True (@($bootstrapResources | Where-Object { $_.type -like '*/outboundEndpoints' -or $_.type -like 'Microsoft.Compute/*' }).Count -eq 0) 'Hub bootstrap must not add outbound endpoints or VMs'
+    $probe = Get-Content (Join-Path $state 'tests-dns-probe.json') -Raw | ConvertFrom-Json -AsHashtable
+    $probeNsg = @(Get-TemplateResources $probe | Where-Object type -eq 'Microsoft.Network/networkSecurityGroups')[0]
+    Assert-True ($probeNsg.properties.securityRules[0].properties.access -eq 'Deny') 'Probe must deny inbound traffic'
 
     $zones = @('privatelink.openai.azure.com', 'privatelink.documents.azure.com', 'privatelink.azure-api.net')
     $endpoints = @(
@@ -88,6 +100,20 @@ try {
     $missing = New-TestEndpoint 'model.openai.azure.com'
     $missing.properties.customDnsConfigs = @()
     Assert-Throws { ConvertTo-PrivateDnsRecords -Endpoints @($missing) -ZoneNames $zones } 'No DNS metadata'
+    $zoneGroups = @(@{ properties = @{
+        provisioningState = 'Succeeded'
+        privateDnsZoneConfigs = @(@{ properties = @{
+            provisioningState = 'Succeeded'
+            privateDnsZoneId = '/subscriptions/test/resourceGroups/source/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com'
+            recordSets = @(@{ provisioningState = 'Succeeded'; recordType = 'A'; recordSetName = 'model'; fqdn = 'model.privatelink.openai.azure.com'; ipAddresses = @('10.0.1.5') })
+        } })
+    } })
+    $missing.properties.customDnsConfigs = @(ConvertFrom-PrivateDnsZoneGroups -ZoneGroups $zoneGroups)
+    Assert-True (@(ConvertTo-PrivateDnsRecords -Endpoints @($missing) -ZoneNames $zones).Count -eq 1) 'Existing zone-group metadata must be usable without public DNS'
+    $zoneGroups[0].properties.privateDnsZoneConfigs[0].properties.recordSets[0].fqdn = 'different.privatelink.openai.azure.com'
+    Assert-Throws { ConvertFrom-PrivateDnsZoneGroups -ZoneGroups $zoneGroups } 'matching A record'
+    $zoneGroups[0].properties.provisioningState = 'Updating'
+    Assert-Throws { ConvertFrom-PrivateDnsZoneGroups -ZoneGroups $zoneGroups } 'not ready'
 
     $script:FakeAzureResponse = @{
         state = 'Succeeded'

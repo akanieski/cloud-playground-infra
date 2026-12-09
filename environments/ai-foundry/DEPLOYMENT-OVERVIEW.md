@@ -26,7 +26,9 @@ These are coordinated deployments with explicit handoffs, not two independent, s
 - Hub-side peerings to the routing and regional workload VNets.
 - Static private endpoint A records, discovered from approved endpoint metadata and deployed through [`dns-records.bicep`](teams/hub-team/dns-records.bicep).
 
-The templates do **not** create or replace the hub VNet, custom DNS servers, DNS appliances or Private Resolver. The Networking team configures DNS forwarding on its existing infrastructure separately.
+The normal HubTeam entrypoint does **not** create or replace the hub VNet, custom DNS servers, DNS appliances or Private Resolver. The Networking team configures DNS forwarding on its existing infrastructure separately.
+
+For a sandbox without an existing hub, the optional [`bootstrap.bicep`](teams/hub-team/bootstrap.bicep) creates a dedicated hub VNet and managed DNS Private Resolver inbound endpoint, then runs the normal HubTeam package. It does not change existing workload DNS settings. See [sandbox hub bootstrap](teams/README.md#optional-sandbox-hub-bootstrap) for scope, costs and validation before a separately approved DNS cutover.
 
 ### Inputs and handoff
 

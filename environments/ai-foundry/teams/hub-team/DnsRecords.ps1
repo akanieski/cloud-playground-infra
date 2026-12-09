@@ -1,3 +1,26 @@
+function ConvertFrom-PrivateDnsZoneGroups {
+    param([Parameter(Mandatory)][object[]] $ZoneGroups)
+    if (!$ZoneGroups.Count) { throw 'No existing DNS zone-group metadata was supplied' }
+    foreach ($group in $ZoneGroups) {
+        if ($group.properties.provisioningState -ne 'Succeeded' -or !$group.properties.privateDnsZoneConfigs.Count) {
+            throw 'Existing DNS zone group is not ready'
+        }
+        foreach ($config in $group.properties.privateDnsZoneConfigs) {
+            if ($config.properties.provisioningState -ne 'Succeeded' -or !$config.properties.recordSets.Count) {
+                throw 'Existing DNS zone configuration has no ready record metadata'
+            }
+            $zoneName = ($config.properties.privateDnsZoneId -split '/')[-1]
+            foreach ($record in $config.properties.recordSets) {
+                if ($record.provisioningState -ne 'Succeeded' -or $record.recordType -ne 'A' -or
+                    !$record.recordSetName -or ([string]$record.fqdn).TrimEnd('.') -ine "$($record.recordSetName).$zoneName") {
+                    throw 'Existing DNS zone-group record is not a ready, matching A record'
+                }
+                @{ fqdn = $record.fqdn; ipAddresses = @($record.ipAddresses) }
+            }
+        }
+    }
+}
+
 function ConvertTo-PrivateDnsRecords {
     param(
         [Parameter(Mandatory)][object[]] $Endpoints,
