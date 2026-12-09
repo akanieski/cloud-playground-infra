@@ -2,6 +2,8 @@
 
 This Bicep-only path separates **ownership**, not just resource groups. It reuses the lab modules without changing the existing Path A defaults. It integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub.
 
+For a high-level outline of each team's scope, inputs and handoffs, start with the [Hub and workload deployment overview](../DEPLOYMENT-OVERVIEW.md).
+
 | Resource / operation | HubTeam Deployment | Workload Team deployment |
 |---|---|---|
 | Existing hub VNet and custom DNS server administration | Owns; referenced, not replaced by these templates | Receives hub ID and DNS IPs |

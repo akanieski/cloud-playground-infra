@@ -16,6 +16,7 @@ Every command is PowerShell 7. Multi-line blocks are wrapped in `. { … }`, so 
 ## Contents
 
 - [Architecture](#architecture)
+- [Hub and workload deployment overview](DEPLOYMENT-OVERVIEW.md)
 - [HubTeam and Workload Team deployments](teams/README.md)
 - [Optional regional routing tier](#optional-regional-routing-tier)
 - [Prerequisites](#prerequisites)
