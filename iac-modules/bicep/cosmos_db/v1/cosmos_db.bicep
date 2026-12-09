@@ -79,7 +79,9 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
     enableFreeTier: freeTierEnabled
     disableLocalAuth: !localAuthenticationEnabled
     publicNetworkAccess: publicNetworkAccessEnabled ? 'Enabled' : 'Disabled'
-    ipRules: [for ip in ipRangeFilter: {
+    networkAclBypass: 'None'
+    networkAclBypassResourceIds: []
+    ipRules: [for ip in (publicNetworkAccessEnabled ? ipRangeFilter : []): {
       ipAddressOrRange: ip
     }]
     minimalTlsVersion: 'Tls12'

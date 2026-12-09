@@ -137,10 +137,10 @@ param searchPrivateDnsZoneName string = 'privatelink.search.windows.net'
 
 // --- Public-endpoint / IP-allowlist controls ---
 
-@description('Master switch for the public endpoint on every workload data-plane service (Storage, Cosmos, AI Search, Foundry). When true (default) the services are reachable via their public FQDN, filtered by the IP allowlist (deployerIp + allowedIpsExtra). When false the public endpoint is disabled entirely on all 4 services -- only VNet-injected agent runtime traffic can reach them via private endpoints. Flip to false to harden the deployment once you\'re done making changes; flip back to true before your next apply that touches Cosmos SQL role assignments or Foundry capability hosts (both of which use the data plane).')
-param enablePublicNetworkAccess bool = true
+@description('Public network access for Storage, Cosmos DB, AI Search and Foundry. Disabled by default: private endpoints are required, public IP rules are cleared and trusted-service bypasses are disabled. Keep disabled for redeployments; use a private-connected runner with working private DNS for data-plane operations. True is an explicit legacy lab opt-in, not the private-only architecture.')
+param enablePublicNetworkAccess bool = false
 
-@description('Public IPv4 of the machine running the deployment. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Pass "" (empty) to skip adding the deployer IP -- required for the private-path deploy (deployer is on a VPN / ExpressRoute / Bastion / VNet-injected runner and reaches the workload FQDNs via the base stack\'s private DNS zones), and also used for the hardening step and CI runs that shouldn\'t advertise their runner IP. See the ai-foundry README\'s "Public path or private path" section for the full lifecycle.')
+@description('Optional public IPv4 for explicit legacy public mode only; ignored when enablePublicNetworkAccess=false. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Leave empty for private-connected deployments.')
 param deployerIp string = ''
 
 @description('Additional IPv4 or CIDR entries allowlisted on every workload service (teammates, office ranges, CI runner). Same format rules as deployerIp.')
@@ -196,13 +196,8 @@ var dnsSubForId = empty(dnsSubscriptionId) ? subscription().subscriptionId : dns
 // exactly 3/6 by @minLength/@maxLength decorators, so we can use the param
 // values directly without an "empty -> defaults" fallback.
 
-// Empty deployerIp would silently pass through as "" into the firewall ipRules
-// and be rejected late (or worse, deploy silently with no allowlist). Guard
-// the union to omit empty deployerIp; if BOTH deployerIp and allowedIpsExtra
-// are empty, the resulting allowedIps=[] with default-deny will lock everyone
-// out -- which is a safer failure mode than accidentally allowlisting nothing
-// while claiming to allowlist the deployer.
-var allowedIps = union(empty(deployerIp) ? [] : [deployerIp], allowedIpsExtra)
+// Stale public-mode parameters must not retain exceptions in private mode.
+var allowedIps = enablePublicNetworkAccess ? union(empty(deployerIp) ? [] : [deployerIp], allowedIpsExtra) : []
 
 // ----------------------------------------------------------------------------
 // Existing base-stack resources (looked up by name in `effectiveBaseRg`;
@@ -349,7 +344,7 @@ module cognitive '../../../../iac-modules/bicep/cognitive_account/v1/cognitive_a
 
     publicNetworkAccessEnabled: enablePublicNetworkAccess
     networkAclsDefaultAction: 'Deny'
-    networkAclsBypass: 'AzureServices'
+    networkAclsBypass: enablePublicNetworkAccess ? 'AzureServices' : 'None'
     networkAclsIpRules: allowedIps
 
     subnetId: snetCognitive.id

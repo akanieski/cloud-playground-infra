@@ -1,6 +1,6 @@
 # HubTeam Deployment and Workload Team deployment
 
-This Bicep-only path separates **ownership**, not just resource groups. It reuses the lab modules without changing the existing Path A defaults. The default entrypoint integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub. An optional sandbox bootstrap is described below.
+This Bicep-only path separates **ownership**, not just resource groups. Both this entrypoint and standalone Path A default to **private-only backend access**. The default entrypoint integrates with **existing** hub VNets and custom DNS servers; it does not deploy DNS VMs, appliances, Azure DNS Private Resolver, a firewall, or a new hub. An optional sandbox bootstrap is described below.
 
 For a high-level outline of each team's scope, inputs and handoffs, start with the [Hub and workload deployment overview](../DEPLOYMENT-OVERVIEW.md).
 
@@ -65,7 +65,7 @@ References: [Application Gateway DNS and stop/start requirements](https://learn.
 - Resource groups, an existing hub, reachable custom DNS servers, and non-overlapping IPAM-approved address spaces. The example uses West US 3 `10.0.0.0/16`, Central US `10.3.0.0/16`, routing `10.2.0.0/16`, and illustrative hub DNS IPs `10.100.0.4/5`. Replace these, subscription placeholders, administrative email, and Entra IDs.
 - A short globally unique `baseName`; generated Storage names must remain at most 24 characters. Regional service names follow the lab conventions. This entrypoint keeps backing dependencies in their Foundry region.
 - Check current Foundry/Agent Service support, service capacity and model quota before deployment. `activate` creates `routing-demo` (`gpt-5-mini`, `2025-08-07`) in each region and `routing-nano` (`gpt-5.4-nano`, `2026-03-17`) in `nanoRegion`. Both use GlobalStandard capacity 10, default filtering and default-version upgrades. Select `miniRegion`/`nanoRegion` from the configured regions and recheck model lifecycle before long-term use.
-- Use a private-connected deployment runner with the correct DNS resolution for activation and data-plane operations. Default service public access is **disabled**. If temporarily enabled, the existing service firewall default-deny and deployer-IP controls still apply.
+- Use a private-connected deployment runner with the correct DNS resolution for activation and data-plane operations. Foundry, Storage, Cosmos DB and Search public access defaults to **disabled**, with no public-IP rules or trusted-service bypasses. Keep `enablePublicNetworkAccess=false` on redeployment; stale `deployerIp` values are ignored. The explicit legacy public opt-in is outside this private-only architecture.
 - A password-protected listener PFX whose SAN matches the generated gateway hostname, supplied through secure environment variables at activation. Clients must trust a demo self-signed certificate explicitly; production needs a trusted certificate and renewal.
 
 ### Custom DNS is a real prerequisite
@@ -77,6 +77,14 @@ An Azure-hosted DNS forwarder in that hub can query `168.63.129.16`; an on-premi
 VNet peering is **not transitive**. This path retains direct routing-VNet-to-regional-spoke peerings for APIM-to-Foundry traffic. Hub peering supplies hub/custom-DNS connectivity; it does not introduce NVA transit, forced egress, route tables, VPN/ExpressRoute gateway transit, or automatic regional failover.
 
 References: [private endpoint custom DNS integration](https://learn.microsoft.com/azure/private-link/private-endpoint-dns-integration), [virtual network peering permissions](https://learn.microsoft.com/azure/virtual-network/virtual-network-manage-peering).
+
+### Backend private-access boundary
+
+The nine regional private endpoints cover Foundry `account`, Storage `blob/file/queue/table/dfs/web`, Cosmos DB `Sql` and Search `searchService`. APIM has its own `Gateway` private endpoint. Private clients continue using the normal service FQDNs; central DNS resolves them to those private addresses. AppGW/WAF remains the intentional public HTTPS entry point, while the activated APIM gateway and regional backends reject public network access.
+
+For an existing deployment, snapshot service network settings, verify approved endpoint connections and central DNS, then use **service-level management-plane updates** to set public access to `Disabled`, clear IP rules and set trusted-service bypasses to `None`. Wait for each service's asynchronous update and read back its final settings. Do not rerun network/capability-host stacks just to harden access, remove endpoints/zone groups, or reopen public access to accommodate an external deployment machine.
+
+Afterward, exercise both model routes through AppGW/APIM and confirm direct public access is rejected. Separately test authenticated Storage/Cosmos/Search operations and a real agent from a private-connected client when available. Model inference alone does not validate backing-service operations or delegated-agent runtime connectivity. Public-access disablement protects service ingress; it does **not** add firewall-enforced egress or restrictive NSG/UDR policy to the delegated agent subnet.
 
 ### Permissions
 

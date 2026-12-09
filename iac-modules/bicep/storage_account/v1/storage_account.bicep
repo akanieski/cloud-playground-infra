@@ -107,9 +107,9 @@ resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
     defaultToOAuthAuthentication: true
     publicNetworkAccess: publicNetworkAccessEnabled ? 'Enabled' : 'Disabled'
     networkAcls: {
-      bypass: 'AzureServices'
+      bypass: publicNetworkAccessEnabled ? 'AzureServices' : 'None'
       defaultAction: networkRulesDefaultAction
-      ipRules: [for ip in allowedIps: {
+      ipRules: [for ip in (publicNetworkAccessEnabled ? allowedIps : []): {
         value: ip
         action: 'Allow'
       }]

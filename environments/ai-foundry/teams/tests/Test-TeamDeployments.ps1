@@ -61,6 +61,22 @@ try {
         Assert-True ($dnsModule.condition.Contains('managePrivateDnsZones')) 'A DNS ownership gate is missing'
     }
     $storage = @(Get-TemplateResources $services | Where-Object name -eq 'deploy-storage')[0]
+    Assert-True (!$workload.parameters.enablePublicNetworkAccess.defaultValue -and !$services.parameters.enablePublicNetworkAccess.defaultValue) 'Both workload entrypoints must default to private-only access'
+    Assert-True ($workload.resources.services.properties.parameters.enablePublicNetworkAccess.value -eq "[parameters('enablePublicNetworkAccess')]") 'Team services must inherit the private-only switch'
+    Assert-True ($services.variables.allowedIps.StartsWith("[if(parameters('enablePublicNetworkAccess'),") -and $services.variables.allowedIps.EndsWith(', createArray())]')) 'Private mode must discard stale deployer and extra public IPs'
+    $privateModules = @(
+        @{ name = 'deploy-storage'; ipParameter = 'allowedIps'; bypass = "if(parameters('publicNetworkAccessEnabled'), 'AzureServices', 'None')" }
+        @{ name = 'deploy-cosmos'; ipParameter = 'ipRangeFilter'; bypass = '"networkAclBypass": "None"' }
+        @{ name = 'deploy-search'; ipParameter = 'allowedIps'; bypass = "if(parameters('publicNetworkAccessEnabled'), 'AzureServices', 'None')" }
+        @{ name = 'deploy-cognitive'; ipParameter = 'networkAclsIpRules'; bypass = "if(parameters('publicNetworkAccessEnabled'), parameters('networkAclsBypass'), 'None')" }
+    )
+    foreach ($privateModule in $privateModules) {
+        $module = @(Get-TemplateResources $services | Where-Object name -eq $privateModule.name)[0]
+        Assert-True ($module.properties.parameters.publicNetworkAccessEnabled.value -eq "[parameters('enablePublicNetworkAccess')]") "$($privateModule.name) must inherit the private-only switch"
+        $moduleJson = $module.properties.template | ConvertTo-Json -Depth 100
+        Assert-True ($moduleJson.Contains("if(parameters('publicNetworkAccessEnabled'), parameters('$($privateModule.ipParameter)'), createArray())")) "$($privateModule.name) must clear IP rules even if a direct caller supplies them in private mode"
+        Assert-True ($moduleJson.Contains($privateModule.bypass)) "$($privateModule.name) must disable trusted-service bypasses in private mode"
+    }
     Assert-True $storage.properties.parameters.enablePrivateEndpoints.value 'Storage PEs must exist without zone groups'
     $storageEndpoints = @(Get-TemplateResources $storage.properties.template | Where-Object type -eq 'Microsoft.Resources/deployments')
     Assert-True ($storageEndpoints.Count -eq 6) 'Expected six storage private endpoints'
@@ -167,7 +183,7 @@ try {
         $env:APPGW_CERTIFICATE_DATA = $oldData
         $env:APPGW_CERTIFICATE_PASSWORD = $oldPassword
     }
-    Write-Output 'Passed: Bicep/parameter compilation, DNS ownership gates, staging, legacy defaults, DNS conversion failures, and 19-endpoint handoff export.'
+    Write-Output 'Passed: Bicep/parameter compilation, private-only defaults and exception removal, DNS ownership gates, staging, DNS conversion failures, and 19-endpoint handoff export.'
 } finally {
     if ($mockInstalled) { Remove-Item Function:\az }
     Get-ChildItem -LiteralPath $state -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }

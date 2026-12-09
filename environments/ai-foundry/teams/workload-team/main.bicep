@@ -36,7 +36,7 @@ param tenantId string
 param operatorObjectId string
 param miniRegion string = 'westus3'
 param nanoRegion string = 'centralus'
-@description('Private-only by default. Any temporary public access remains default-deny and IP allowlisted.')
+@description('Private-only by default, with no public IP rules or trusted-service bypasses. Keep false on redeploy; true is an explicit legacy lab opt-in outside the private-only architecture.')
 param enablePublicNetworkAccess bool = false
 param deployerIp string = ''
 @description('Explicit first-creation opt-in only. Never needed when rerunning services after APIM activation.')

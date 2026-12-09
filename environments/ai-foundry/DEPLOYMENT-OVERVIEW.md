@@ -91,6 +91,7 @@ For two regional workloads, the services handoff includes **19 private endpoint 
 ## Operational boundaries
 
 - **Custom DNS:** forward the relevant public Azure service zones through an Azure DNS forwarder/resolver in the zone-linked hub, preserving public resolution and service CNAME chains. Configuring VNet DNS IPs alone is not sufficient.
+- **Private backends:** Foundry, Storage, Cosmos DB and Search default to public network access disabled, empty IP rules and no trusted-service bypasses. Keep this setting for redeployments and use a private-connected runner. AppGW/WAF is the intentional public frontend; APIM remains private after activation. Private service ingress does not enforce delegated-subnet egress.
 - **APIM bootstrap:** initial Standard v2 creation needs explicit `-BootstrapApim` during `services`. Close that temporary public gateway window during activation; omit the switch on subsequent services runs.
 - **Static DNS lifecycle:** Networking must review and refresh records after private endpoint replacements or IP changes. Unmanaged record collisions are rejected; stale records are not automatically deleted.
 - **Connectivity:** direct routing-to-regional-spoke peerings remain because peering is not transitive. This package does not deploy a Firewall/NVA, forced egress, gateway transit or automatic regional failover.
@@ -100,4 +101,4 @@ For two regional workloads, the services handoff includes **19 private endpoint 
 
 ## Detailed instructions
 
-Start with the [team deployment runbook](teams/README.md) for executable commands, example parameters, DNS requirements, scoped permissions and local source checks. The original [standalone lab paths](README.md) retain their existing defaults.
+Start with the [team deployment runbook](teams/README.md) for executable commands, example parameters, DNS requirements, scoped permissions and local source checks. The [standalone Bicep Path A](README.md) also defaults to private-only backend access; the legacy Terraform lab has separate public-access defaults.
