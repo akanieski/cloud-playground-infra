@@ -50,7 +50,7 @@ var searchName = empty(customName) ? toLower('srch-${baseName}-${environment}-${
 var peLocation = empty(privateEndpointLocation) ? location : privateEndpointLocation
 
 // Pre-computed IP-rule set (avoids BCP138 -- can't nest for-expressions inside union()).
-var searchIpRules = [for ip in (publicNetworkAccessEnabled ? allowedIps : []): {
+var searchIpRules = [for ip in allowedIps: {
   value: ip
 }]
 
@@ -71,7 +71,7 @@ resource search 'Microsoft.Search/searchServices@2024-06-01-preview' = {
     publicNetworkAccess: publicNetworkAccessEnabled ? 'enabled' : 'disabled'
     disableLocalAuth: !localAuthenticationEnabled
     networkRuleSet: {
-      bypass: publicNetworkAccessEnabled ? 'AzureServices' : 'None'
+      bypass: 'AzureServices'
       ipRules: searchIpRules
     }
   }, localAuthenticationEnabled ? {
@@ -103,4 +103,3 @@ output id string = search.id
 output name string = search.name
 output endpoint string = 'https://${search.name}.search.windows.net'
 output principalId string = search.identity.principalId
-output privateEndpointId string = pe.outputs.id

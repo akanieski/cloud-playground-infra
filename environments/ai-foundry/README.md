@@ -16,9 +16,6 @@ Every command is PowerShell 7. Multi-line blocks are wrapped in `. { … }`, so 
 ## Contents
 
 - [Architecture](#architecture)
-- [Hub and workload deployment overview](DEPLOYMENT-OVERVIEW.md)
-- [HubTeam and Workload Team deployments](teams/README.md)
-- [Optional regional routing tier](#optional-regional-routing-tier)
 - [Prerequisites](#prerequisites)
 - [Before you deploy](#before-you-deploy): public or private path, regions, existing networking
 - [Session helpers](#session-helpers)
@@ -42,57 +39,7 @@ Source: [`assets/architecture.drawio`](assets/architecture.drawio). Path B also 
 | Base | `rg-ai-foundry-network-dev-westus3` | VNet `10.0.0.0/16` with 4 private-endpoint subnets and 1 agent subnet delegated to `Microsoft.App/environments`; 11 private DNS zones linked to the VNet |
 | Workload | `rg-ai-foundry-workload-dev-westus3` | Foundry account (`AIServices`, injected into the agent subnet) and project; Storage account, Cosmos DB (NoSQL), and AI Search (`standard`); 9 private endpoints; 3 Entra ID connections, the capability hosts, and the project identity's [role assignments](#rbac-roster) |
 
-Every service has key-based auth disabled and uses a system-assigned managed identity. **Bicep Path A and the team deployments default to public network access disabled**, empty public-IP rules and no trusted-service bypasses. Use private endpoints and a private-connected deployment runner. The legacy Terraform Path B lab retains its separate IP-allowlisted public defaults; it is not the private-only team architecture.
-
-### Optional regional routing tier
-
-For separate Networking/HubTeam and Workload Team ownership with existing custom DNS, use the [team-owned Bicep deployments](teams/README.md). That staged path keeps central DNS and hub-side peerings out of the Workload deployment. The standalone lab instructions below retain their original DNS ownership and defaults.
-
-The additive [`routing/bicep/`](routing/bicep/) templates implement an HTTPS Application Gateway **WAF_v2** listener in front of **API Management Standard v2**, with explicit regional model-inference routes. They do not change the default Path A deployment.
-
-- Use a separate routing resource group (`rg-routing-tier`) and VNet (`10.2.0.0/16`). The routing VNet has dedicated Application Gateway (`10.2.0.0/24`), APIM outbound-integration (`10.2.1.0/24`, delegated to `Microsoft.Web/serverFarms`), and private-endpoint (`10.2.2.0/24`) subnets.
-- Deploy each regional base and workload independently. Preserve the existing West US 3 `10.0.0.0/16` network. For the approved Central US foundation, override **both** `vnetAddressSpace` to `['10.3.0.0/16']` and `subnetAddressPrefixes` to `{ cognitive_pep: ['10.3.1.0/24'], storage_pep: ['10.3.2.0/24'], cosmos_pep: ['10.3.3.0/24'], search_pep: ['10.3.4.0/24'], agent: ['10.3.10.0/24'] }`. The existing five subnet defaults remain unchanged when this parameter is omitted. Regional VNet address spaces must not overlap. The earlier, partial East US 2 attempt reserves `10.1.0.0/16` and is not an active gateway backend.
-- Deploy `network.bicep`, then `apim.bicep`. APIM initially requires `bootstrapPublicAccess=true`; after its `Gateway` private endpoint is approved, redeploy with `false` (the default) to disable public gateway access. Supply a valid publisher email; it is administrative metadata, not client authentication.
-- Deploy `connectivity.bicep` with the actual regional VNet IDs, Foundry custom-subdomain labels, and OpenAI private-endpoint IP addresses. It creates bidirectional peerings and a routing-owned `privatelink.openai.azure.com` zone containing both regional records. Do not link multiple zones with this same name to the routing VNet. Regional DNS zones remain independently owned.
-- Deploy `model.bicep` in each workload RG. It creates `routing-demo`: `gpt-5-mini`, version `2025-08-07`, GlobalStandard capacity 10, `Microsoft.DefaultV2` filtering, and automatic upgrade when a new default is available. Verify model availability and quota before deploying.
-- Deploy `backend-access.bicep` in each workload RG to grant the APIM managed identity **Cognitive Services OpenAI User** on that Foundry account. Then deploy `apis.bicep` with the approved tenant/operator IDs and discovered OpenAI endpoints. The service-level Entra policy is installed before the APIs exist, so no unauthenticated provisioning window is introduced.
-- Deploy `appgateway.bicep` with the routing subnet/public IP, APIM hostname, public listener hostname, and a certificate whose SAN matches it. Certificate data/password are secure parameters: never commit private keys, PFX files, or secret parameter files. The demo uses a short-lived self-signed certificate that clients must explicitly trust; production needs a publicly trusted certificate and managed renewal.
-
-The regional APIs expose only `POST /<region>/openai/deployments/routing-demo/chat/completions`; the active pair is `/westus3/...` and `/centralus/...`. Both routes passed authenticated live inference and SSE-response checks with `gpt-5-mini`. APIM validates the Entra tenant, Cognitive Services token audience, and approved operator object ID, then replaces client authorization with its own managed-identity token. API keys do not authorize callers. The backend API version is pinned to `2024-10-21`; response buffering is disabled for streaming. Request/response body logging is not enabled. Application Gateway uses a Prevention-mode OWASP 3.2 WAF policy and validates APIM's backend TLS certificate normally.
-
-#### Model-based routing
-
-The additive `model-routing.bicep` template exposes `POST /openai/v1/chat/completions`. It selects a fixed regional backend using the request body's case-sensitive `model` field, not a caller-supplied region header or query parameter:
-
-| Request `model` | Regional endpoint | Deployment |
-|---|---|---|
-| `gpt-5-mini` | West US 3 | Existing `routing-demo` (`2025-08-07`) |
-| `gpt-5.4-nano` | Central US | `routing-nano` (`2026-03-17`) |
-
-First deploy `model.bicep` in the Central US workload RG with `name=routing-nano`, `modelName=gpt-5.4-nano`, and `modelVersion=2026-03-17`. Its unchanged defaults still create the original `routing-demo` model. Both deployments use GlobalStandard capacity 10, `Microsoft.DefaultV2`, and automatic default-version upgrades. Verify live availability, quota, and lifecycle before creating a model.
-
-Deploy `model-routing.bicep` only after `apis.bicep` has installed the service-level Entra authorization policy. Supply `mini` and `nano` objects containing `model`, `region`, `accountName`, `endpoint`, and `deploymentName` using the mapping above and the discovered OpenAI endpoints. The API has no default backend: its policy must select one of the allowlisted mappings. It inherits the global authorization policy and uses the same APIM managed identity and existing account-scoped roles.
-
-For example, send this JSON to the HTTPS gateway endpoint with an authorized Cognitive Services bearer token, `Content-Type: application/json`, and the demo certificate explicitly trusted:
-
-```json
-{
-  "model": "gpt-5-mini",
-  "messages": [{"role": "user", "content": "Reply with ROUTE_OK."}],
-  "max_completion_tokens": 256,
-  "reasoning_effort": "minimal"
-}
-```
-
-Changing `model` to `gpt-5.4-nano` selects Central US; use `reasoning_effort: "low"` for that model. APIM rewrites only the model alias to the actual deployment name and forwards to Azure OpenAI's v1 chat-completions endpoint. This is internal forwarding, not an HTTP redirect. Missing, non-string, or unknown model names return a structured HTTP 400; malformed JSON also returns HTTP 400 when it reaches APIM. Non-JSON content types return HTTP 415. The WAF may reject malformed content earlier. Unmatched query parameters are dropped, request/response bodies are not logged, and response headers `X-Routing-Region`, `X-Routing-Backend`, and `X-Routing-Model` identify the selected route. Streaming uses the same selection and remains unbuffered. This endpoint supports chat completions only, not the entire OpenAI API.
-
-Both original regional URLs and their `routing-demo` deployments remain unchanged. Unknown models never fall back to another region; this does not add failover. GlobalStandard still does not guarantee regional inference compute residency. The Central US nano deployment adds pay-per-token usage charges. At the December 2026 availability check, the catalog lists `gpt-5.4-nano` version `2026-03-17` retirement on September 21, 2027; recheck before longer-term use.
-
-This proves independent **regional endpoints**, not inference compute residency: GlobalStandard can process requests globally. There is no state replication, automatic regional failover, Firewall/NVA, or forced agent Internet egress in these templates. Foundry backing dependencies and capability hosts remain separate in each region. APIM Standard v2, WAF_v2, duplicate regional dependencies, private endpoints, and cross-region traffic incur additional charges.
-
-**Partial East US 2 attempt:** East US 2 rejected new Standard Search provisioning with `InsufficientResourcesAvailable`, despite available subscription quota. Its approved dedicated Search replacement was created in East US, with a private endpoint in East US 2. Azure subsequently failed the East US 2 Foundry account's implicit capability host with an internal managed-environment error. The approved recovery is a clean Central US foundation, not a blind retry of the partially injected subnet. The partial East US 2 resources and East US Search replacement remain separate from the active design and may incur charges; they are retained pending an explicit cleanup decision. Do not treat the failed deployment as an automatic rollback, delete its agent subnet blindly, or share its Search service with the Central US workload.
-
-References: [APIM outbound integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound), [APIM private endpoints](https://learn.microsoft.com/azure/api-management/private-endpoint), and [APIM v2 tier capabilities](https://learn.microsoft.com/azure/api-management/v2-service-tiers-overview).
+Every service has key-based auth disabled and uses a system-assigned managed identity. Public network access stays enabled behind a default-deny firewall that allows only your IP, so you can manage the lab from your machine. [Harden](#harden) closes it.
 
 ### DNS zones and private endpoints
 
@@ -130,16 +77,16 @@ The Cosmos DB SQL role assignment is a Cosmos DB resource, not an Azure role ass
 
 ### Public path or private path
 
-Path A disables the public endpoint on Foundry, Storage, Cosmos DB and AI Search by default. IP allowlisting is not equivalent to private-only access. ARM management operations remain available, but portal data views, SDKs and other data-plane clients need network connectivity and DNS resolution to the private endpoints. Do not re-enable public access for a routine redeploy.
+Each service's public endpoint stays enabled behind a default-deny firewall. The deploy works either way, because ARM and the resource providers do the work through the trusted-services bypass. What you do afterwards from your machine is different. The Foundry portal, the SDKs, `az storage blob`, and `az cosmosdb sql` all go to the public endpoint, unless your machine resolves the services to their private endpoints.
 
-| | Private path (Path A default) | Legacy public lab opt-in |
+| | Public path (default) | Private path |
 |---|---|---|
-| Your machine | Reaches the VNet through VPN/ExpressRoute or runs inside it; normal service FQDNs resolve to private endpoint IPs through the approved DNS path | On the internet |
-| Public access / allowlist | Disabled / empty; trusted-service bypasses disabled | Enabled / default-deny with explicit public-IP rules |
-| Path A | `$PUBLIC_ACCESS = "false"; $DEPLOYER_IP = ""` | Explicitly set `$PUBLIC_ACCESS = "true"` and an approved deployer IP |
-| Path B workload | Requires `-var 'enable_public_network_access=false' -var 'deployer_ip=' -var 'allowed_ips_extra=[]'`; state-account networking is separate | Existing Terraform lab default |
+| Your machine | On the internet | Reaches the VNet (VPN, ExpressRoute, Bastion, or a runner inside it) and resolves `privatelink.*` through Azure DNS, directly or through a forwarder to `168.63.129.16` |
+| Firewall allowlist | Your public IP | Empty |
+| Path A | `$DEPLOYER_IP` is your IP (the Step 1 default) | Set `$DEPLOYER_IP = ""` |
+| Path B | Terraform detects your IP | Add `-var 'deployer_ip='` to the workload apply |
 
-Arrange private connectivity and confirm service-name resolution with the platform team before deployment or activation. Client-side DNS checks can mislead (split tunnels, NRPT rules); validate from the actual runner and workload network. After deployment, [check](#verify-the-deployment) private resolution and authenticated operations. If an external machine cannot reach a private service, fix its connection/DNS or use a private runner rather than weakening network isolation.
+Choose the private path only if your machine is on a network connected to the VNet and your platform team confirms that `privatelink.*` resolves through Azure DNS. Client-side DNS checks can mislead (split tunnels, NRPT rules). Otherwise use the public path; switching later is a redeploy. After the deploy, [check](#verify-the-deployment) that the Foundry endpoint resolves privately. [Harden](#harden) once you no longer need access from your machine.
 
 ### Regions
 
@@ -468,9 +415,9 @@ Review the values, then paste the whole block. To change a value later, edit it 
     $COSMOS_NAME    = ""   #   reads the real names back from Azure. Set one only to avoid a
     $AI_SEARCH_NAME = ""   #   global-name collision.
 
-    # Private-only backend access; use a private-connected runner.
-    $DEPLOYER_IP   = ""
-    $PUBLIC_ACCESS = "false"
+    # Firewalls
+    $DEPLOYER_IP   = (Invoke-RestMethod https://api.ipify.org).Trim()   # allowlisted; "" = private path
+    $PUBLIC_ACCESS = "true"                                             # "false" = no public endpoints (Harden)
 
     Get-Variable LOC, LOC_STORAGE, LOC_COSMOS, LOC_SEARCH, RG_NETWORK, RG_WORKLOAD, RG_DNS, SUB_DNS, VNET_NAME, SUBNET_*, COGNITIVE_ACCOUNT_NAME, COGNITIVE_SUBDOMAIN, STORAGE_NAME, COSMOS_NAME, AI_SEARCH_NAME, DEPLOYER_IP, PUBLIC_ACCESS | Format-Table Name, Value
 }
@@ -524,7 +471,7 @@ Expected: 1 VNet in `$LOC`, plus 11 private DNS zones and their 11 VNet links (`
 
 ### Step 4. Deploy the workload stack (~15–20 min)
 
-Run from the private-connected runner with `$PUBLIC_ACCESS = "false"` and `$DEPLOYER_IP = ""`. The same block supports [redeployment](#new-terminal-or-redeploy) and planned [service moves](#move-a-service-to-another-region). For access-only hardening of an existing deployment, use narrow service network updates instead of redeploying capability hosts.
+For the public path, run the block as it is. For the private path, run `$DEPLOYER_IP = ""` first. You also use this same block to [redeploy](#new-terminal-or-redeploy), [harden](#harden), and [move a service](#move-a-service-to-another-region).
 
 ```powershell
 . {
@@ -748,7 +695,7 @@ To redeploy, for example to apply a change or because your IP changed:
 }
 ```
 
-Path A keeps backend public access disabled with the Step 1 defaults. Path B's legacy public defaults reopen access on apply unless you explicitly keep its private workload flags; the Terraform-state account has separate networking.
+A redeploy allows your current IP again, which undoes [Harden](#harden). To keep the lab hardened, redeploy with the hardened settings.
 
 ### Move a service to another region
 
@@ -803,22 +750,20 @@ If a plan you didn't intend wants to replace one of these services or the capabi
 
 ### Harden
 
-Private-only access is the Path A/team deployment default, not an optional final step. Keep `$PUBLIC_ACCESS = "false"` on subsequent Bicep deployments; private mode discards stale deployer/extra IPs and disables trusted-service bypasses.
+Once you no longer need data-plane access from your machine:
 
-For an existing IP-allowlisted environment, first snapshot service network settings and verify every required private endpoint is approved and its actual FQDN resolves privately. Apply narrow management-plane service updates:
+1. **Remove the allowlisted IPs** (public path).
+   - Still works: agents, through the private endpoints, and control-plane commands such as `az resource list`, `az … show`, and portal blades.
+   - Fails with 403: data-plane calls from your machine, such as portal data views, the SDKs, `az storage blob`, and `az cosmosdb sql`.
+2. **Disable public network access** (optional, zero trust). The services then accept traffic only through private endpoints, and the trusted-services bypass stops too.
 
-| Service | Required network settings |
-|---|---|
-| Foundry | `publicNetworkAccess=Disabled`, `networkAcls.ipRules=[]`, `networkAcls.bypass=None` |
-| Storage | `publicNetworkAccess=Disabled`, `networkAcls.ipRules=[]`, `networkAcls.bypass=None` |
-| Cosmos DB | `publicNetworkAccess=Disabled`, `ipRules=[]`, `networkAclBypass=None`, `networkAclBypassResourceIds=[]` |
-| AI Search | `publicNetworkAccess=disabled`, `networkRuleSet.ipRules=[]`, `networkRuleSet.bypass=None` |
+| | Path A: set these, then run the [Step 4](#step-4-deploy-the-workload-stack-1520-min) block | Path B: run in `$AIF/workload/terraform` |
+|---|---|---|
+| Remove allowlisted IPs | `$DEPLOYER_IP = ""` | `terraform apply @TF_WORKLOAD_VARS -var 'deployer_ip=' -var 'allowed_ips_extra=[]'` |
+| Also disable public access | `$DEPLOYER_IP = ""; $PUBLIC_ACCESS = "false"` | `terraform apply @TF_WORKLOAD_VARS -var 'deployer_ip=' -var 'allowed_ips_extra=[]' -var 'enable_public_network_access=false'` |
+| Undo | `$DEPLOYER_IP = (Invoke-RestMethod https://api.ipify.org).Trim(); $PUBLIC_ACCESS = "true"` | `terraform apply @TF_WORKLOAD_VARS` |
 
-Wait for asynchronous updates to finish and read back the final settings. Do not rerun whole network/capability-host stacks just to update access, recreate private endpoints, or automatically reopen public access if an external client loses connectivity. ARM management remains available; data-plane operations must run over private connectivity.
-
-The legacy Path B workload requires explicit `-var 'enable_public_network_access=false' -var 'deployer_ip=' -var 'allowed_ips_extra=[]'` on every apply. Its state account keeps separate IP-allowlisted public access and needs a separately designed private backend before calling that path fully private.
-
-Check backend public-access and IP settings:
+A deploy with the default settings opens the firewalls to your IP again. Running Step 1 again resets `$DEPLOYER_IP` and `$PUBLIC_ACCESS`. Path B's state account in `$RG_NETWORK` keeps its own allowlist, so that Terraform can still reach its state; a base apply resets that allowlist to your current IP. Check the result:
 
 ```powershell
 . {
@@ -832,7 +777,7 @@ Check backend public-access and IP settings:
 }
 ```
 
-Expected: `AllowedIPs` is empty for every service and `PublicAccess` is `Disabled` (case-insensitive). Also read each service's bypass settings and verify `None`. Validate authenticated backing-service operations and the real agent from a private-connected client; successful APIM model inference alone does not prove delegated-agent/backing-service connectivity. This hardening does not add firewall-enforced egress or agent-subnet NSG/UDR restrictions.
+Expected: `AllowedIPs` is empty for every service, and `PublicAccess` is `Disabled` after step 2.
 
 ## Tear down
 
@@ -910,7 +855,7 @@ Terraform waits 60 seconds (`time_sleep`) between the role assignments and the c
 | The first base plan wants to *create* the state account | The Step 4 imports didn't run. Run the Step 4 block again. |
 | A plan wants to replace Storage, Cosmos DB, AI Search, or the capability host and you didn't ask for it | A region or name input changed, for example a lost `terraform.tfvars` or a different `$LOC`. Don't approve. Restore the values; `terraform output` shows the last applied ones. |
 | `terraform destroy` or `az group delete` fails with a 409: `Etag conflict` on a connection, `RequestConflict` on the Foundry account, or `ResourceGroupDeletionBlocked` | It's transient: the account is still deleting its project and capability host. Wait a few minutes and run the same block again. |
-| A service returns 403 to your machine after the deploy (portal, SDK) | Backend public access is disabled by default. Use a private-connected client and verify service FQDN/private-IP resolution and RBAC; do not reopen public access for normal operations. |
+| A service returns 403 to your machine after the deploy (portal, SDK) | Your IP isn't allowlisted, either because it changed or because you hardened. Redeploy from your current network, or undo [Harden](#harden). |
 | A deploy fails with "The template parameter … is not found" | Your clone is older than this README. Run `git pull`. |
 | `RetryableError` or `AnotherOperationInProgress` on subnets or storage private endpoints | These are concurrent writes to one VNet or Storage account. The templates already serialize them: `@batchSize(1)` in [`vnet.bicep`](../../iac-modules/bicep/vnet/v1/vnet.bicep), and chained dependencies in the [Bicep](../../iac-modules/bicep/storage_account/v1/storage_account.bicep) and [Terraform](../../iac-modules/terraform/storage_account/v1/main.tf) storage modules. If one still gets through, run the deploy again. |
 

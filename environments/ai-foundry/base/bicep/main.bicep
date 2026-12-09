@@ -44,21 +44,6 @@ param vnetName string = ''
 @description('VNet address space CIDR blocks.')
 param vnetAddressSpace array = ['10.0.0.0/16']
 
-@description('Create lab-owned DNS zones. Disable for HubTeam-owned central DNS.')
-param managePrivateDnsZones bool = true
-
-@description('Existing custom DNS server IPs supplied by the HubTeam.')
-param customDnsServers array = []
-
-@description('CIDRs for each subnet. Override together with vnetAddressSpace for non-overlapping regional networks.')
-param subnetAddressPrefixes object = {
-  cognitive_pep: ['10.0.1.0/24']
-  storage_pep: ['10.0.2.0/24']
-  cosmos_pep: ['10.0.3.0/24']
-  search_pep: ['10.0.4.0/24']
-  agent: ['10.0.10.0/24']
-}
-
 @description('Tags applied to every resource.')
 param tags object = {
   environment: 'dev'
@@ -95,23 +80,23 @@ var searchDnsZone = 'privatelink.search.windows.net'
 var subnets = {
   cognitive_pep: {
     name: 'snet-cognitive-${baseName}-${environment}'
-    addressPrefixes: subnetAddressPrefixes.cognitive_pep
+    addressPrefixes: ['10.0.1.0/24']
   }
   storage_pep: {
     name: 'snet-storage-${baseName}-${environment}'
-    addressPrefixes: subnetAddressPrefixes.storage_pep
+    addressPrefixes: ['10.0.2.0/24']
   }
   cosmos_pep: {
     name: 'snet-cosmos-${baseName}-${environment}'
-    addressPrefixes: subnetAddressPrefixes.cosmos_pep
+    addressPrefixes: ['10.0.3.0/24']
   }
   search_pep: {
     name: 'snet-search-${baseName}-${environment}'
-    addressPrefixes: subnetAddressPrefixes.search_pep
+    addressPrefixes: ['10.0.4.0/24']
   }
   agent: {
     name: 'snet-agent-${baseName}-${environment}'
-    addressPrefixes: subnetAddressPrefixes.agent
+    addressPrefixes: ['10.0.10.0/24']
     delegations: [
       {
         name: 'Microsoft.App/environments'
@@ -133,13 +118,12 @@ module vnet '../../../../iac-modules/bicep/vnet/v1/vnet.bicep' = {
     name: effectiveVnetName
     location: location
     addressSpace: vnetAddressSpace
-    dnsServers: customDnsServers
     subnets: subnets
     tags: tags
   }
 }
 
-module cognitiveZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = [for zone in cognitiveDnsZones: if (managePrivateDnsZones) {
+module cognitiveZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = [for zone in cognitiveDnsZones: {
   name: 'deploy-dns-${replace(zone, '.', '-')}'
   params: {
     zoneName: zone
@@ -148,7 +132,7 @@ module cognitiveZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zon
   }
 }]
 
-module storageZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = [for zone in storageDnsZones: if (managePrivateDnsZones) {
+module storageZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = [for zone in storageDnsZones: {
   name: 'deploy-dns-${replace(zone, '.', '-')}'
   params: {
     zoneName: zone
@@ -157,7 +141,7 @@ module storageZones '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.
   }
 }]
 
-module cosmosZone '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = if (managePrivateDnsZones) {
+module cosmosZone '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = {
   name: 'deploy-dns-${replace(cosmosDnsZone, '.', '-')}'
   params: {
     zoneName: cosmosDnsZone
@@ -166,7 +150,7 @@ module cosmosZone '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bi
   }
 }
 
-module searchZone '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = if (managePrivateDnsZones) {
+module searchZone '../../../../iac-modules/bicep/private_dns_zone/v1/dns_zone.bicep' = {
   name: 'deploy-dns-${replace(searchDnsZone, '.', '-')}'
   params: {
     zoneName: searchDnsZone

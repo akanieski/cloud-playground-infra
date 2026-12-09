@@ -20,9 +20,6 @@ param location string = resourceGroup().location
 @description('Address space CIDR blocks for the VNet.')
 param addressSpace array
 
-@description('Custom DNS server IPs. Empty preserves the original Azure-provided DNS configuration.')
-param dnsServers array = []
-
 @description('Map of logical subnet key -> subnet definition.')
 param subnets object
 
@@ -37,16 +34,14 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: name
   location: location
   tags: tags
-  properties: union({
+  properties: {
     addressSpace: {
       addressPrefixes: addressSpace
     }
     // NB: no inline `subnets` array. Subnets are managed as child resources
     // below. Setting `subnets: []` here would race with the child-resource
     // loop and can wipe subnets on subsequent VNet PUTs.
-  }, empty(dnsServers) ? {} : {
-    dhcpOptions: { dnsServers: dnsServers }
-  })
+  }
 }
 
 // ----------------------------------------------------------------------------

@@ -10,6 +10,7 @@ Infrastructure-as-Code for cloud playground environments.
   - `test-oidc.yaml`
 - `environments/` — one folder per playground lab. Each has its own IaC (Bicep and/or Terraform) and its own `README.md`.
   - `ai-foundry/` — Foundry Agent Service private-networking lab with **manual** deployment (Bicep OR Terraform). Sub-divided into `base/` (VNet + DNS zones) and `workload/` (Foundry + BYO Storage/Cosmos/AI Search, each optionally in its own region).
+  - [`ai-foundry-multi-region/`](environments/ai-foundry-multi-region/README.md) — fork-specific, manually deployed Bicep architecture with team-owned hub DNS, private regional Foundry stacks, App Gateway/WAF, APIM model routing, and private monitoring. Isolated from the original `ai-foundry/` lab.
   - `apim-lab/` — general APIM learning environment (Bicep + Terraform).
   - `apim-mcp/` — APIM integrated with Model Context Protocol (Terraform).
   - `backend-pool-load-balancing/` — APIM backend pool load balancing demo (Bicep).
@@ -32,6 +33,15 @@ cloud-playground-infra/
 │   │   ├── workload/
 │   │   │   ├── bicep/
 │   │   │   └── terraform/
+│   │   └── README.md
+│   ├── ai-foundry-multi-region/
+│   │   ├── base/
+│   │   ├── workload/
+│   │   ├── hub/
+│   │   ├── routing/
+│   │   ├── observability/
+│   │   ├── modules/
+│   │   ├── tests/
 │   │   └── README.md
 │   ├── apim-lab/
 │   │   ├── bicep/

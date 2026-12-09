@@ -1,0 +1,375 @@
+// Regional private Foundry and backing-service building block.
+// workload/main.bicep defers project activation and central DNS registration.
+
+targetScope = 'resourceGroup'
+
+// ----------------------------------------------------------------------------
+// Parameters
+// ----------------------------------------------------------------------------
+
+@description('Short project identifier used as a prefix for derived names. Must match the base stack.')
+param baseName string = 'ai-foundry'
+
+@description('Environment suffix (e.g. dev / prod). Must match the base stack.')
+param environment string = 'dev'
+
+@description('Azure region for the Foundry account and all 9 private endpoints. Must be the base stack\'s VNet region (agent-subnet injection and private endpoints require it); default westus3 supports Foundry Agent Service private networking. Storage, Cosmos DB and AI Search default to this region; override them with `storageLocation` / `cosmosLocation` / `aiSearchLocation`.')
+param location string = 'westus3'
+
+@description('Azure region for the Storage account. Blank (default) = `location`. Storage, Cosmos DB and AI Search can each live in a different region than the Foundry account and VNet; their private endpoints stay in `location`. Use the programmatic region name (e.g. `eastus2`). A deployed service\'s region can\'t change in place -- see the README before changing it.')
+param storageLocation string = ''
+
+@description('Azure region for the Cosmos DB account. Blank (default) = `location`. Same rules as `storageLocation`.')
+param cosmosLocation string = ''
+
+@description('Azure region for the AI Search service. Blank (default) = `location`. Same rules as `storageLocation`.')
+param aiSearchLocation string = ''
+
+// --- Base-stack lookup RG (defaults to the CAF-pattern networking RG) ---
+
+@description('Resource group where the BASE stack\'s VNet + subnets live. Defaults to `rg-ai-foundry-network-dev-westus3` per the CAF landing-zone pattern: base networking in a dedicated platform RG, workload data-plane services in a separate per-workload RG. Set to the same value as the workload RG (passed via `-g`) for the single-RG topology; override to any other name to point at a base stack owned by a different central team. Also acts as the default RG for the private DNS zone lookups unless `dnsResourceGroupName` is set.')
+param baseResourceGroupName string = 'rg-ai-foundry-network-dev-westus3'
+
+@description('Resource group where the private DNS zones live. Blank = reuse `baseResourceGroupName` (base owns the VNet and the DNS zones together, our default topology). Override when your zones are consolidated in a separate central connectivity / hub RG (a common enterprise CAF pattern where a platform team owns DNS zones centrally and each spoke owns its own VNet). Applies uniformly to all 11 zones (cognitive/storage/cosmos/search).')
+param dnsResourceGroupName string = ''
+
+@description('Subscription ID that owns the private DNS zones. Blank (default) = same subscription as the workload deploy. Set to a different subscription ID when DNS zones live in a central connectivity / hub subscription (enterprise CAF: platform team owns DNS centrally in a hub sub; workload deploys land in a spoke sub in the same tenant). Cross-tenant is NOT supported by Azure private DNS.')
+param dnsSubscriptionId string = ''
+
+@description('Register PE zone groups from this deployment. Disable when HubTeam registers central DNS separately.')
+param managePrivateDnsZoneGroups bool = true
+
+@description('Deploy project, connections, RBAC and capability host. Disable until HubTeam has registered endpoint DNS.')
+param deployFoundryProject bool = true
+
+// --- Name overrides (blank = derive from baseName/environment/location) ---
+
+@description('VNet name. Blank = convention.')
+param vnetName string = ''
+
+@description('Cognitive-PE subnet name. Blank = convention.')
+param subnetNameCognitivePep string = ''
+
+@description('Storage-PE subnet name. Blank = convention.')
+param subnetNameStoragePep string = ''
+
+@description('Cosmos-PE subnet name. Blank = convention.')
+param subnetNameCosmosPep string = ''
+
+@description('Search-PE subnet name. Blank = convention.')
+param subnetNameSearchPep string = ''
+
+@description('Agent (delegated) subnet name. Blank = convention.')
+param subnetNameAgent string = ''
+
+@description('Storage account name (globally unique, 3-24 chars, lowercase alphanumeric only). Blank = convention `st<baseName><environment><storage region>` (hyphens stripped), where the storage region is `storageLocation` (or `location` when blank). Override when the derived name collides globally or exceeds 24 chars (long region names such as `swedencentral` do).')
+param storageAccountName string = ''
+
+@description('Foundry / Cognitive AIServices account resource name (RG-scoped uniqueness). Blank = convention `ais-<baseName>-<environment>-<location>`.')
+param cognitiveAccountName string = ''
+
+@description('Custom subdomain for the Foundry / Cognitive AIServices account (globally unique DNS prefix -- separate from `cognitiveAccountName`). Blank = convention `cog-acc-<baseName>-<environment>-<location>`.')
+param cognitiveCustomSubdomainName string = ''
+
+@description('Cosmos DB account name (globally unique, 3-44 chars, lowercase alphanumeric + hyphens). Blank = convention `cosmos-<baseName>-<environment>-<cosmos region>`, where the Cosmos region is `cosmosLocation` (or `location` when blank).')
+param cosmosAccountName string = ''
+
+@description('AI Search service name (globally unique, 2-60 chars, lowercase alphanumeric + hyphens). Blank = convention `srch-<baseName>-<environment>-<search region>`, where the search region is `aiSearchLocation` (or `location` when blank).')
+param aiSearchName string = ''
+
+// --- DNS zone name overrides (defaults are the required Standard Setup set) ---
+
+@description('The 3 private DNS zones the Foundry account\'s `account` sub-resource resolves through. If you override, you must supply EXACTLY 3 zone names in the same order (cognitiveservices, openai, services.ai).')
+@minLength(3)
+@maxLength(3)
+param cognitivePrivateDnsZoneNames array = [
+  'privatelink.cognitiveservices.azure.com'
+  'privatelink.openai.azure.com'
+  'privatelink.services.ai.azure.com'
+]
+
+@description('The 6 private DNS zones the Storage account\'s private endpoints resolve through (one per subresource, in order: blob/file/queue/table/dfs/web). If you override, you must supply EXACTLY 6 zone names in that order.')
+@minLength(6)
+@maxLength(6)
+param storagePrivateDnsZoneNames array = [
+  'privatelink.blob.${az.environment().suffixes.storage}'
+  'privatelink.file.${az.environment().suffixes.storage}'
+  'privatelink.queue.${az.environment().suffixes.storage}'
+  'privatelink.table.${az.environment().suffixes.storage}'
+  'privatelink.dfs.${az.environment().suffixes.storage}'
+  'privatelink.web.${az.environment().suffixes.storage}'
+]
+
+@description('Cosmos SQL DNS zone. Default: privatelink.documents.azure.com.')
+param cosmosPrivateDnsZoneName string = 'privatelink.documents.azure.com'
+
+@description('AI Search DNS zone. Default: privatelink.search.windows.net.')
+param searchPrivateDnsZoneName string = 'privatelink.search.windows.net'
+
+// --- Public-endpoint / IP-allowlist controls ---
+
+@description('Public network access for Storage, Cosmos DB, AI Search and Foundry. Disabled by default: private endpoints are required, public IP rules are cleared and trusted-service bypasses are disabled. Keep disabled for redeployments; use a private-connected runner with working private DNS for data-plane operations. True is an explicit legacy lab opt-in, not the private-only architecture.')
+param enablePublicNetworkAccess bool = false
+
+@description('Optional public IPv4 for explicit legacy public mode only; ignored when enablePublicNetworkAccess=false. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Leave empty for private-connected deployments.')
+param deployerIp string = ''
+
+@description('Additional IPv4 or CIDR entries allowlisted on every workload service (teammates, office ranges, CI runner). Same format rules as deployerIp.')
+param allowedIpsExtra array = []
+
+@description('Tags applied to every workload resource.')
+param tags object = {
+  environment: 'dev'
+  workload: 'ai-foundry'
+  stack: 'workload'
+  managed_by: 'bicep'
+}
+
+// ----------------------------------------------------------------------------
+// Locals
+// ----------------------------------------------------------------------------
+
+var effectiveVnetName = empty(vnetName) ? 'vnet-${baseName}-${environment}-${location}' : vnetName
+var effectiveCognitiveSubnetName = empty(subnetNameCognitivePep) ? 'snet-cognitive-${baseName}-${environment}' : subnetNameCognitivePep
+var effectiveStorageSubnetName   = empty(subnetNameStoragePep)   ? 'snet-storage-${baseName}-${environment}'   : subnetNameStoragePep
+var effectiveCosmosSubnetName    = empty(subnetNameCosmosPep)    ? 'snet-cosmos-${baseName}-${environment}'    : subnetNameCosmosPep
+var effectiveSearchSubnetName    = empty(subnetNameSearchPep)    ? 'snet-search-${baseName}-${environment}'    : subnetNameSearchPep
+var effectiveAgentSubnetName     = empty(subnetNameAgent)        ? 'snet-agent-${baseName}-${environment}'     : subnetNameAgent
+var effectiveCognitiveSubdomain  = empty(cognitiveCustomSubdomainName) ? 'cog-acc-${baseName}-${environment}-${location}' : cognitiveCustomSubdomainName
+
+// Per-service regions. Storage / Cosmos DB / AI Search may live outside the
+// Foundry + VNet region; their private endpoints always stay in `location`.
+var effectiveStorageLocation  = empty(storageLocation) ? location : storageLocation
+var effectiveCosmosLocation   = empty(cosmosLocation) ? location : cosmosLocation
+var effectiveAiSearchLocation = empty(aiSearchLocation) ? location : aiSearchLocation
+
+// Base-stack RG for `existing` lookups below. The default is the networking
+// RG per the CAF landing-zone split (base + workload in separate RGs); set
+// `baseResourceGroupName` to the workload RG to collapse both stacks into a
+// single RG instead. Empty string is treated as "use the workload RG" as a
+// convenience so callers can pass `-p baseResourceGroupName=''` on the CLI
+// without having to know the workload RG name.
+var effectiveBaseRg = empty(baseResourceGroupName) ? resourceGroup().name : baseResourceGroupName
+
+// DNS-zone RG for `existing` lookups below. Blank = reuse `effectiveBaseRg`
+// (base owns the VNet and the DNS zones together, our default). Override
+// `dnsResourceGroupName` when zones live in a separate central connectivity
+// / hub RG (enterprise CAF pattern) so a platform team can consolidate the
+// 11 privatelink zones outside the spoke's VNet RG.
+var effectiveDnsRg = empty(dnsResourceGroupName) ? effectiveBaseRg : dnsResourceGroupName
+
+// DNS zone sub for the 11 privatelink zones. Same-sub is the default;
+// pin `dnsSubscriptionId` to a hub-sub GUID for cross-sub (same-tenant only
+// -- Azure private DNS doesn't support cross-tenant zones).
+var dnsSubForId = empty(dnsSubscriptionId) ? subscription().subscriptionId : dnsSubscriptionId
+
+// DNS zone params default to the full required set, and length is locked to
+// exactly 3/6 by @minLength/@maxLength decorators, so we can use the param
+// values directly without an "empty -> defaults" fallback.
+
+// Stale public-mode parameters must not retain exceptions in private mode.
+var allowedIps = enablePublicNetworkAccess ? union(empty(deployerIp) ? [] : [deployerIp], allowedIpsExtra) : []
+
+// ----------------------------------------------------------------------------
+// Existing base-stack resources (looked up by name in `effectiveBaseRg`;
+// created by base main.bicep). Subnet lookups inherit their RG scope from
+// the parent VNet, so only the VNet needs an explicit `scope:`. Same for the
+// DNS zones -- each `existing` reference below carries its own `scope:` so
+// `.id` compiles to the correct cross-sub/cross-RG resource ID via ARM's
+// `extensionResourceId('/subscriptions/{sub}/resourceGroups/{rg}', ...)`.
+// ----------------------------------------------------------------------------
+
+resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' existing = {
+  name: effectiveVnetName
+  scope: resourceGroup(effectiveBaseRg)
+}
+
+resource snetCognitive 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  parent: vnet
+  name: effectiveCognitiveSubnetName
+}
+resource snetStorage 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  parent: vnet
+  name: effectiveStorageSubnetName
+}
+resource snetCosmos 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  parent: vnet
+  name: effectiveCosmosSubnetName
+}
+resource snetSearch 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  parent: vnet
+  name: effectiveSearchSubnetName
+}
+resource snetAgent 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  parent: vnet
+  name: effectiveAgentSubnetName
+}
+
+resource cognitiveDnsZones 'Microsoft.Network/privateDnsZones@2024-06-01' existing = [for zone in cognitivePrivateDnsZoneNames: {
+  name: zone
+  scope: resourceGroup(dnsSubForId, effectiveDnsRg)
+}]
+resource storageDnsZones 'Microsoft.Network/privateDnsZones@2024-06-01' existing = [for zone in storagePrivateDnsZoneNames: {
+  name: zone
+  scope: resourceGroup(dnsSubForId, effectiveDnsRg)
+}]
+resource cosmosDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+  name: cosmosPrivateDnsZoneName
+  scope: resourceGroup(dnsSubForId, effectiveDnsRg)
+}
+resource searchDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+  name: searchPrivateDnsZoneName
+  scope: resourceGroup(dnsSubForId, effectiveDnsRg)
+}
+
+var cognitiveDnsZoneIds = [for i in range(0, length(cognitivePrivateDnsZoneNames)): cognitiveDnsZones[i].id]
+
+// ----------------------------------------------------------------------------
+// Data-plane services (all with IP allowlist + private endpoint).
+// ----------------------------------------------------------------------------
+
+module storage '../modules/storage_account/v1/storage_account.bicep' = {
+  name: 'deploy-storage'
+  params: {
+    baseName: baseName
+    environment: environment
+    location: effectiveStorageLocation
+    privateEndpointLocation: location
+    tags: tags
+
+    customName: storageAccountName
+
+    publicNetworkAccessEnabled: enablePublicNetworkAccess
+    networkRulesDefaultAction: 'Deny'
+    allowedIps: allowedIps
+
+    subnetId: snetStorage.id
+
+    enablePrivateEndpoints: true
+    blobPrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[0].id] : []
+    filePrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[1].id] : []
+    queuePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[2].id] : []
+    tablePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[3].id] : []
+    dfsPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[4].id] : []
+    webPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[5].id] : []
+  }
+}
+
+module cosmos '../modules/cosmos_db/v1/cosmos_db.bicep' = {
+  name: 'deploy-cosmos'
+  params: {
+    baseName: baseName
+    environment: environment
+    location: effectiveCosmosLocation
+    privateEndpointLocation: location
+    tags: tags
+
+    customName: cosmosAccountName
+
+    publicNetworkAccessEnabled: enablePublicNetworkAccess
+    ipRangeFilter: allowedIps
+
+    subnetId: snetCosmos.id
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? [cosmosDnsZone.id] : []
+  }
+}
+
+module search '../modules/ai_search/v1/ai_search.bicep' = {
+  name: 'deploy-search'
+  params: {
+    baseName: baseName
+    environment: environment
+    location: effectiveAiSearchLocation
+    privateEndpointLocation: location
+    tags: tags
+
+    customName: aiSearchName
+
+    sku: 'standard'
+    publicNetworkAccessEnabled: enablePublicNetworkAccess
+    allowedIps: allowedIps
+
+    subnetId: snetSearch.id
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? [searchDnsZone.id] : []
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Foundry account (Cognitive AIServices) + agent-subnet network injection.
+// ----------------------------------------------------------------------------
+
+module cognitive '../modules/cognitive_account/v1/cognitive_account.bicep' = {
+  name: 'deploy-cognitive'
+  params: {
+    baseName: baseName
+    environment: environment
+    location: location
+    tags: tags
+
+    customName: cognitiveAccountName
+
+    kind: 'AIServices'
+    skuName: 'S0'
+    customSubdomainName: effectiveCognitiveSubdomain
+    projectManagementEnabled: true
+
+    publicNetworkAccessEnabled: enablePublicNetworkAccess
+    networkAclsDefaultAction: 'Deny'
+    networkAclsBypass: enablePublicNetworkAccess ? 'AzureServices' : 'None'
+    networkAclsIpRules: allowedIps
+
+    subnetId: snetCognitive.id
+    privateDnsZoneIds: managePrivateDnsZoneGroups ? cognitiveDnsZoneIds : []
+
+    agentSubnetId: snetAgent.id
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Foundry project + BYO connections + RBAC + capability hosts.
+// ----------------------------------------------------------------------------
+
+module foundryProject '../../../iac-modules/bicep/foundry_project/v1/foundry_project.bicep' = if (deployFoundryProject) {
+  name: 'deploy-foundry-project'
+  params: {
+    baseName: baseName
+    environment: environment
+    location: location
+    tags: tags
+
+    cognitiveAccountName: cognitive.outputs.name
+
+    storageAccountName: storage.outputs.name
+    storageBlobEndpoint: storage.outputs.blobEndpoint
+
+    cosmosAccountName: cosmos.outputs.name
+    cosmosDbDocumentEndpoint: cosmos.outputs.documentEndpoint
+
+    aiSearchName: search.outputs.name
+    aiSearchEndpoint: search.outputs.endpoint
+
+    storageLocation: effectiveStorageLocation
+    cosmosLocation: effectiveCosmosLocation
+    aiSearchLocation: effectiveAiSearchLocation
+
+    enableCapabilityHost: true
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Outputs
+// ----------------------------------------------------------------------------
+
+output storageAccountName string = storage.outputs.name
+output cosmosAccountName string = cosmos.outputs.name
+output aiSearchName string = search.outputs.name
+output storageLocation string = effectiveStorageLocation
+output cosmosLocation string = effectiveCosmosLocation
+output aiSearchLocation string = effectiveAiSearchLocation
+output cognitiveAccountName string = cognitive.outputs.name
+output foundryProjectEndpoint string = deployFoundryProject ? foundryProject!.outputs.foundryProjectEndpoint : ''
+output privateEndpointIds array = concat(storage.outputs.privateEndpointIds, [
+  cognitive.outputs.privateEndpointId
+  cosmos.outputs.privateEndpointId
+  search.outputs.privateEndpointId
+])

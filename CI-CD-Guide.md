@@ -45,9 +45,10 @@ To implement dev/test/prod lanes, you would need to:
 
 ### 3. Environments Folder (Lab Projects)
 
-The [`environments/`](environments/) folder contains self-contained lab projects or illustration scenarios:
+The [`environments/`](environments) folder contains self-contained lab projects or illustration scenarios:
 
 - `ai-foundry/` — AI Foundry private-networking lab with Bicep + Terraform (**manual deploy**; see its own [`README.md`](environments/ai-foundry/README.md))
+- `ai-foundry-multi-region/` — fork-specific multi-region Bicep environment (**manual deploy**; see its [team deployment runbook](environments/ai-foundry-multi-region/DEPLOYMENT-GUIDE.md)); not added to CI/CD workflow dropdowns.
 - `apim-lab/` — General APIM concepts and configurations (Bicep + Terraform)
 - `apim-mcp/` — APIM integrated with Model Context Protocol server
 - `backend-pool-load-balancing/` — APIM backend pool load balancing demonstration

@@ -79,9 +79,7 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
     enableFreeTier: freeTierEnabled
     disableLocalAuth: !localAuthenticationEnabled
     publicNetworkAccess: publicNetworkAccessEnabled ? 'Enabled' : 'Disabled'
-    networkAclBypass: 'None'
-    networkAclBypassResourceIds: []
-    ipRules: [for ip in (publicNetworkAccessEnabled ? ipRangeFilter : []): {
+    ipRules: [for ip in ipRangeFilter: {
       ipAddressOrRange: ip
     }]
     minimalTlsVersion: 'Tls12'
@@ -116,4 +114,3 @@ output id string = cosmos.id
 output name string = cosmos.name
 output documentEndpoint string = cosmos.properties.documentEndpoint
 output principalId string = cosmos.identity.principalId
-output privateEndpointId string = pe.outputs.id

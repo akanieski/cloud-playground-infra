@@ -1,0 +1,3169 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.46.1.21595",
+      "templateHash": "4596451582471021725"
+    }
+  },
+  "parameters": {
+    "baseName": {
+      "type": "string",
+      "defaultValue": "ai-foundry",
+      "metadata": {
+        "description": "Short project identifier used as a prefix for derived names. Must match the base stack."
+      }
+    },
+    "environment": {
+      "type": "string",
+      "defaultValue": "dev",
+      "metadata": {
+        "description": "Environment suffix (e.g. dev / prod). Must match the base stack."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "westus3",
+      "metadata": {
+        "description": "Azure region for the Foundry account and all 9 private endpoints. Must be the base stack's VNet region (agent-subnet injection and private endpoints require it); default westus3 supports Foundry Agent Service private networking. Storage, Cosmos DB and AI Search default to this region; override them with `storageLocation` / `cosmosLocation` / `aiSearchLocation`."
+      }
+    },
+    "storageLocation": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Azure region for the Storage account. Blank (default) = `location`. Storage, Cosmos DB and AI Search can each live in a different region than the Foundry account and VNet; their private endpoints stay in `location`. Use the programmatic region name (e.g. `eastus2`). A deployed service's region can't change in place -- see the README before changing it."
+      }
+    },
+    "cosmosLocation": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Azure region for the Cosmos DB account. Blank (default) = `location`. Same rules as `storageLocation`."
+      }
+    },
+    "aiSearchLocation": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Azure region for the AI Search service. Blank (default) = `location`. Same rules as `storageLocation`."
+      }
+    },
+    "baseResourceGroupName": {
+      "type": "string",
+      "defaultValue": "rg-ai-foundry-network-dev-westus3",
+      "metadata": {
+        "description": "Resource group where the BASE stack's VNet + subnets live. Defaults to `rg-ai-foundry-network-dev-westus3` per the CAF landing-zone pattern: base networking in a dedicated platform RG, workload data-plane services in a separate per-workload RG. Set to the same value as the workload RG (passed via `-g`) for the single-RG topology; override to any other name to point at a base stack owned by a different central team. Also acts as the default RG for the private DNS zone lookups unless `dnsResourceGroupName` is set."
+      }
+    },
+    "dnsResourceGroupName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Resource group where the private DNS zones live. Blank = reuse `baseResourceGroupName` (base owns the VNet and the DNS zones together, our default topology). Override when your zones are consolidated in a separate central connectivity / hub RG (a common enterprise CAF pattern where a platform team owns DNS zones centrally and each spoke owns its own VNet). Applies uniformly to all 11 zones (cognitive/storage/cosmos/search)."
+      }
+    },
+    "dnsSubscriptionId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Subscription ID that owns the private DNS zones. Blank (default) = same subscription as the workload deploy. Set to a different subscription ID when DNS zones live in a central connectivity / hub subscription (enterprise CAF: platform team owns DNS centrally in a hub sub; workload deploys land in a spoke sub in the same tenant). Cross-tenant is NOT supported by Azure private DNS."
+      }
+    },
+    "managePrivateDnsZoneGroups": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Register PE zone groups from this deployment. Disable when HubTeam registers central DNS separately."
+      }
+    },
+    "deployFoundryProject": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy project, connections, RBAC and capability host. Disable until HubTeam has registered endpoint DNS."
+      }
+    },
+    "vnetName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "VNet name. Blank = convention."
+      }
+    },
+    "subnetNameCognitivePep": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Cognitive-PE subnet name. Blank = convention."
+      }
+    },
+    "subnetNameStoragePep": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Storage-PE subnet name. Blank = convention."
+      }
+    },
+    "subnetNameCosmosPep": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Cosmos-PE subnet name. Blank = convention."
+      }
+    },
+    "subnetNameSearchPep": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Search-PE subnet name. Blank = convention."
+      }
+    },
+    "subnetNameAgent": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Agent (delegated) subnet name. Blank = convention."
+      }
+    },
+    "storageAccountName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Storage account name (globally unique, 3-24 chars, lowercase alphanumeric only). Blank = convention `st<baseName><environment><storage region>` (hyphens stripped), where the storage region is `storageLocation` (or `location` when blank). Override when the derived name collides globally or exceeds 24 chars (long region names such as `swedencentral` do)."
+      }
+    },
+    "cognitiveAccountName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Foundry / Cognitive AIServices account resource name (RG-scoped uniqueness). Blank = convention `ais-<baseName>-<environment>-<location>`."
+      }
+    },
+    "cognitiveCustomSubdomainName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Custom subdomain for the Foundry / Cognitive AIServices account (globally unique DNS prefix -- separate from `cognitiveAccountName`). Blank = convention `cog-acc-<baseName>-<environment>-<location>`."
+      }
+    },
+    "cosmosAccountName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Cosmos DB account name (globally unique, 3-44 chars, lowercase alphanumeric + hyphens). Blank = convention `cosmos-<baseName>-<environment>-<cosmos region>`, where the Cosmos region is `cosmosLocation` (or `location` when blank)."
+      }
+    },
+    "aiSearchName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "AI Search service name (globally unique, 2-60 chars, lowercase alphanumeric + hyphens). Blank = convention `srch-<baseName>-<environment>-<search region>`, where the search region is `aiSearchLocation` (or `location` when blank)."
+      }
+    },
+    "cognitivePrivateDnsZoneNames": {
+      "type": "array",
+      "defaultValue": [
+        "privatelink.cognitiveservices.azure.com",
+        "privatelink.openai.azure.com",
+        "privatelink.services.ai.azure.com"
+      ],
+      "minLength": 3,
+      "maxLength": 3,
+      "metadata": {
+        "description": "The 3 private DNS zones the Foundry account's `account` sub-resource resolves through. If you override, you must supply EXACTLY 3 zone names in the same order (cognitiveservices, openai, services.ai)."
+      }
+    },
+    "storagePrivateDnsZoneNames": {
+      "type": "array",
+      "defaultValue": [
+        "[format('privatelink.blob.{0}', environment().suffixes.storage)]",
+        "[format('privatelink.file.{0}', environment().suffixes.storage)]",
+        "[format('privatelink.queue.{0}', environment().suffixes.storage)]",
+        "[format('privatelink.table.{0}', environment().suffixes.storage)]",
+        "[format('privatelink.dfs.{0}', environment().suffixes.storage)]",
+        "[format('privatelink.web.{0}', environment().suffixes.storage)]"
+      ],
+      "minLength": 6,
+      "maxLength": 6,
+      "metadata": {
+        "description": "The 6 private DNS zones the Storage account's private endpoints resolve through (one per subresource, in order: blob/file/queue/table/dfs/web). If you override, you must supply EXACTLY 6 zone names in that order."
+      }
+    },
+    "cosmosPrivateDnsZoneName": {
+      "type": "string",
+      "defaultValue": "privatelink.documents.azure.com",
+      "metadata": {
+        "description": "Cosmos SQL DNS zone. Default: privatelink.documents.azure.com."
+      }
+    },
+    "searchPrivateDnsZoneName": {
+      "type": "string",
+      "defaultValue": "privatelink.search.windows.net",
+      "metadata": {
+        "description": "AI Search DNS zone. Default: privatelink.search.windows.net."
+      }
+    },
+    "enablePublicNetworkAccess": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Public network access for Storage, Cosmos DB, AI Search and Foundry. Disabled by default: private endpoints are required, public IP rules are cleared and trusted-service bypasses are disabled. Keep disabled for redeployments; use a private-connected runner with working private DNS for data-plane operations. True is an explicit legacy lab opt-in, not the private-only architecture."
+      }
+    },
+    "deployerIp": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional public IPv4 for explicit legacy public mode only; ignored when enablePublicNetworkAccess=false. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Leave empty for private-connected deployments."
+      }
+    },
+    "allowedIpsExtra": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Additional IPv4 or CIDR entries allowlisted on every workload service (teammates, office ranges, CI runner). Same format rules as deployerIp."
+      }
+    },
+    "tags": {
+      "type": "object",
+      "defaultValue": {
+        "environment": "dev",
+        "workload": "ai-foundry",
+        "stack": "workload",
+        "managed_by": "bicep"
+      },
+      "metadata": {
+        "description": "Tags applied to every workload resource."
+      }
+    }
+  },
+  "variables": {
+    "copy": [
+      {
+        "name": "cognitiveDnsZoneIds",
+        "count": "[length(range(0, length(parameters('cognitivePrivateDnsZoneNames'))))]",
+        "input": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('cognitivePrivateDnsZoneNames')[range(0, length(parameters('cognitivePrivateDnsZoneNames')))[copyIndex('cognitiveDnsZoneIds')]])]"
+      }
+    ],
+    "effectiveVnetName": "[if(empty(parameters('vnetName')), format('vnet-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location')), parameters('vnetName'))]",
+    "effectiveCognitiveSubnetName": "[if(empty(parameters('subnetNameCognitivePep')), format('snet-cognitive-{0}-{1}', parameters('baseName'), parameters('environment')), parameters('subnetNameCognitivePep'))]",
+    "effectiveStorageSubnetName": "[if(empty(parameters('subnetNameStoragePep')), format('snet-storage-{0}-{1}', parameters('baseName'), parameters('environment')), parameters('subnetNameStoragePep'))]",
+    "effectiveCosmosSubnetName": "[if(empty(parameters('subnetNameCosmosPep')), format('snet-cosmos-{0}-{1}', parameters('baseName'), parameters('environment')), parameters('subnetNameCosmosPep'))]",
+    "effectiveSearchSubnetName": "[if(empty(parameters('subnetNameSearchPep')), format('snet-search-{0}-{1}', parameters('baseName'), parameters('environment')), parameters('subnetNameSearchPep'))]",
+    "effectiveAgentSubnetName": "[if(empty(parameters('subnetNameAgent')), format('snet-agent-{0}-{1}', parameters('baseName'), parameters('environment')), parameters('subnetNameAgent'))]",
+    "effectiveCognitiveSubdomain": "[if(empty(parameters('cognitiveCustomSubdomainName')), format('cog-acc-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location')), parameters('cognitiveCustomSubdomainName'))]",
+    "effectiveStorageLocation": "[if(empty(parameters('storageLocation')), parameters('location'), parameters('storageLocation'))]",
+    "effectiveCosmosLocation": "[if(empty(parameters('cosmosLocation')), parameters('location'), parameters('cosmosLocation'))]",
+    "effectiveAiSearchLocation": "[if(empty(parameters('aiSearchLocation')), parameters('location'), parameters('aiSearchLocation'))]",
+    "effectiveBaseRg": "[if(empty(parameters('baseResourceGroupName')), resourceGroup().name, parameters('baseResourceGroupName'))]",
+    "effectiveDnsRg": "[if(empty(parameters('dnsResourceGroupName')), variables('effectiveBaseRg'), parameters('dnsResourceGroupName'))]",
+    "dnsSubForId": "[if(empty(parameters('dnsSubscriptionId')), subscription().subscriptionId, parameters('dnsSubscriptionId'))]",
+    "allowedIps": "[if(parameters('enablePublicNetworkAccess'), union(if(empty(parameters('deployerIp')), createArray(), createArray(parameters('deployerIp'))), parameters('allowedIpsExtra')), createArray())]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "deploy-storage",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[parameters('baseName')]"
+          },
+          "environment": {
+            "value": "[parameters('environment')]"
+          },
+          "location": {
+            "value": "[variables('effectiveStorageLocation')]"
+          },
+          "privateEndpointLocation": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "customName": {
+            "value": "[parameters('storageAccountName')]"
+          },
+          "publicNetworkAccessEnabled": {
+            "value": "[parameters('enablePublicNetworkAccess')]"
+          },
+          "networkRulesDefaultAction": {
+            "value": "Deny"
+          },
+          "allowedIps": {
+            "value": "[variables('allowedIps')]"
+          },
+          "subnetId": {
+            "value": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectiveBaseRg')), 'Microsoft.Network/virtualNetworks/subnets', variables('effectiveVnetName'), variables('effectiveStorageSubnetName'))]"
+          },
+          "enablePrivateEndpoints": {
+            "value": true
+          },
+          "blobPrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[0]))), createObject('value', createArray()))]",
+          "filePrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[1]))), createObject('value', createArray()))]",
+          "queuePrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[2]))), createObject('value', createArray()))]",
+          "tablePrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[3]))), createObject('value', createArray()))]",
+          "dfsPrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[4]))), createObject('value', createArray()))]",
+          "webPrivateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('storagePrivateDnsZoneNames')[5]))), createObject('value', createArray()))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "13960289414347700763"
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Short project identifier (e.g. \"ai-foundry\")."
+              }
+            },
+            "environment": {
+              "type": "string",
+              "metadata": {
+                "description": "Environment suffix (e.g. \"dev\")."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure region for the storage account. Its private endpoints use `privateEndpointLocation` when that is set."
+              }
+            },
+            "privateEndpointLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Azure region for the private endpoints. Private endpoints must be in the VNet's region, which can differ from the storage account's region (`location`). Blank (default) = `location`."
+              }
+            },
+            "suffix": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional suffix appended to the derived storage account name (for uniqueness in shared subs)."
+              }
+            },
+            "accountTier": {
+              "type": "string",
+              "defaultValue": "Standard",
+              "allowedValues": [
+                "Standard",
+                "Premium"
+              ],
+              "metadata": {
+                "description": "Storage account SKU tier."
+              }
+            },
+            "replicationType": {
+              "type": "string",
+              "defaultValue": "LRS",
+              "allowedValues": [
+                "LRS",
+                "GRS",
+                "RAGRS",
+                "ZRS",
+                "GZRS",
+                "RAGZRS"
+              ],
+              "metadata": {
+                "description": "Storage account replication type."
+              }
+            },
+            "minTlsVersion": {
+              "type": "string",
+              "defaultValue": "TLS1_2",
+              "allowedValues": [
+                "TLS1_0",
+                "TLS1_1",
+                "TLS1_2"
+              ],
+              "metadata": {
+                "description": "Minimum TLS version."
+              }
+            },
+            "publicNetworkAccessEnabled": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Enable public network access. When true, the network ACL default action + allowedIps control who can reach the public endpoint."
+              }
+            },
+            "networkRulesDefaultAction": {
+              "type": "string",
+              "defaultValue": "Deny",
+              "allowedValues": [
+                "Allow",
+                "Deny"
+              ],
+              "metadata": {
+                "description": "Default action for the network rules (Deny + allowedIps = IP-allowlist mode)."
+              }
+            },
+            "allowedIps": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "IPv4 addresses / CIDR ranges allowed to reach the public endpoint when publicNetworkAccessEnabled=true."
+              }
+            },
+            "subnetId": {
+              "type": "string",
+              "metadata": {
+                "description": "Subnet ID where the PEs are provisioned."
+              }
+            },
+            "enablePrivateEndpoints": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Create all six private endpoints even without DNS zone IDs, for HubTeam-managed DNS registration."
+              }
+            },
+            "blobPrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "Private DNS zone IDs (one list per subresource). Empty disables that PE unless enablePrivateEndpoints is true."
+              }
+            },
+            "filePrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "queuePrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "tablePrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "dfsPrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "webPrivateDnsZoneIds": {
+              "type": "array",
+              "defaultValue": []
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags applied to the storage account and its PEs."
+              }
+            },
+            "customName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Full storage account name override. When set (non-empty) this wins over the derived `st<baseName><environment><location><suffix>` convention. Use when the derived name would exceed 24 chars or when you need a specific globally-unique name (e.g. the terraform-state storage account uses a hashed short name). Empty string (default) triggers the derived-name path."
+              }
+            }
+          },
+          "variables": {
+            "derivedAccountName": "[replace(toLower(format('st{0}{1}{2}{3}', parameters('baseName'), parameters('environment'), parameters('location'), parameters('suffix'))), '-', '')]",
+            "accountName": "[if(empty(parameters('customName')), variables('derivedAccountName'), parameters('customName'))]",
+            "peLocation": "[if(empty(parameters('privateEndpointLocation')), parameters('location'), parameters('privateEndpointLocation'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2024-01-01",
+              "name": "[variables('accountName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "[format('{0}_{1}', parameters('accountTier'), parameters('replicationType'))]"
+              },
+              "kind": "StorageV2",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": {
+                "minimumTlsVersion": "[parameters('minTlsVersion')]",
+                "supportsHttpsTrafficOnly": true,
+                "allowBlobPublicAccess": false,
+                "allowSharedKeyAccess": false,
+                "defaultToOAuthAuthentication": true,
+                "publicNetworkAccess": "[if(parameters('publicNetworkAccessEnabled'), 'Enabled', 'Disabled')]",
+                "networkAcls": {
+                  "copy": [
+                    {
+                      "name": "ipRules",
+                      "count": "[length(if(parameters('publicNetworkAccessEnabled'), parameters('allowedIps'), createArray()))]",
+                      "input": {
+                        "value": "[if(parameters('publicNetworkAccessEnabled'), parameters('allowedIps'), createArray())[copyIndex('ipRules')]]",
+                        "action": "Allow"
+                      }
+                    }
+                  ],
+                  "bypass": "[if(parameters('publicNetworkAccessEnabled'), 'AzureServices', 'None')]",
+                  "defaultAction": "[parameters('networkRulesDefaultAction')]",
+                  "virtualNetworkRules": []
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', variables('accountName'), 'default')]",
+              "properties": {
+                "deleteRetentionPolicy": {
+                  "enabled": true,
+                  "days": 30
+                },
+                "containerDeleteRetentionPolicy": {
+                  "enabled": true,
+                  "days": 30
+                },
+                "isVersioningEnabled": true,
+                "lastAccessTimeTrackingPolicy": {
+                  "enable": true,
+                  "name": "AccessTimeTracking",
+                  "trackingGranularityInDays": 1
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('blobPrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-blob', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-blob', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "blob"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('blobPrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('filePrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-file', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-file', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "file"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('filePrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-blob', variables('accountName')), 64))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('queuePrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-queue', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-queue', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "queue"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('queuePrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-file', variables('accountName')), 64))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('tablePrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-table', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-table', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "table"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('tablePrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-queue', variables('accountName')), 64))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('dfsPrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-dfs', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-dfs', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "dfs"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('dfsPrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-table', variables('accountName')), 64))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "condition": "[or(parameters('enablePrivateEndpoints'), not(empty(parameters('webPrivateDnsZoneIds'))))]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}-web', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}-web', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "web"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('webPrivateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-dfs', variables('accountName')), 64))]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Storage/storageAccounts', variables('accountName'))]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[variables('accountName')]"
+            },
+            "blobEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', variables('accountName')), '2024-01-01').primaryEndpoints.blob]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', variables('accountName')), '2024-01-01', 'full').identity.principalId]"
+            },
+            "privateEndpointIds": {
+              "type": "array",
+              "value": "[concat(if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('blobPrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-blob', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()), if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('filePrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-file', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()), if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('queuePrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-queue', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()), if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('tablePrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-table', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()), if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('dfsPrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-dfs', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()), if(or(parameters('enablePrivateEndpoints'), not(empty(parameters('webPrivateDnsZoneIds')))), createArray(reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}-web', variables('accountName')), 64)), '2025-04-01').outputs.id.value), createArray()))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "deploy-cosmos",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[parameters('baseName')]"
+          },
+          "environment": {
+            "value": "[parameters('environment')]"
+          },
+          "location": {
+            "value": "[variables('effectiveCosmosLocation')]"
+          },
+          "privateEndpointLocation": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "customName": {
+            "value": "[parameters('cosmosAccountName')]"
+          },
+          "publicNetworkAccessEnabled": {
+            "value": "[parameters('enablePublicNetworkAccess')]"
+          },
+          "ipRangeFilter": {
+            "value": "[variables('allowedIps')]"
+          },
+          "subnetId": {
+            "value": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectiveBaseRg')), 'Microsoft.Network/virtualNetworks/subnets', variables('effectiveVnetName'), variables('effectiveCosmosSubnetName'))]"
+          },
+          "privateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('cosmosPrivateDnsZoneName')))), createObject('value', createArray()))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "8105293842032803176"
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Short project identifier."
+              }
+            },
+            "environment": {
+              "type": "string",
+              "metadata": {
+                "description": "Environment suffix."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure region for the Cosmos DB account and its primary replica. Its private endpoint uses `privateEndpointLocation` when that is set."
+              }
+            },
+            "privateEndpointLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Azure region for the private endpoint. Private endpoints must be in the VNet's region, which can differ from the account's region (`location`). Blank (default) = `location`."
+              }
+            },
+            "kind": {
+              "type": "string",
+              "defaultValue": "GlobalDocumentDB",
+              "allowedValues": [
+                "GlobalDocumentDB"
+              ],
+              "metadata": {
+                "description": "Cosmos DB API kind. Only SQL/NoSQL is exercised by this module today; MongoDB and other APIs need different subresource names and connection strings."
+              }
+            },
+            "publicNetworkAccessEnabled": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Enable public network access. Combine with ipRangeFilter for the deployer-IP allowlist pattern."
+              }
+            },
+            "ipRangeFilter": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "IPv4 addresses / CIDR ranges allowed on the public endpoint. Ignored when publicNetworkAccessEnabled=false."
+              }
+            },
+            "localAuthenticationEnabled": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Whether local (key) auth is enabled. Defaults to false (Entra ID / MI only). SQL API only."
+              }
+            },
+            "automaticFailoverEnabled": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Enable automatic failover."
+              }
+            },
+            "freeTierEnabled": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Enable the free tier (one free-tier account per subscription)."
+              }
+            },
+            "consistencyLevel": {
+              "type": "string",
+              "defaultValue": "Session",
+              "allowedValues": [
+                "BoundedStaleness",
+                "Eventual",
+                "Session",
+                "Strong",
+                "ConsistentPrefix"
+              ],
+              "metadata": {
+                "description": "Consistency level."
+              }
+            },
+            "zoneRedundant": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Whether the primary geo replica is zone-redundant."
+              }
+            },
+            "subnetId": {
+              "type": "string",
+              "metadata": {
+                "description": "Subnet ID where the PE lives."
+              }
+            },
+            "privateDnsZoneIds": {
+              "type": "array",
+              "metadata": {
+                "description": "Private DNS zone IDs for the SQL PE."
+              }
+            },
+            "subresourceName": {
+              "type": "string",
+              "defaultValue": "Sql",
+              "metadata": {
+                "description": "PE subresource group ID. SQL API uses \"Sql\"."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags applied to the account and PE."
+              }
+            },
+            "customName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Full Cosmos account name override. When set (non-empty) this wins over the derived `cosmos-<baseName>-<environment>-<location>` convention. Use to resolve global-name collisions or match an existing platform-team naming standard. Empty string (default) triggers the derived-name path."
+              }
+            }
+          },
+          "variables": {
+            "accountName": "[if(empty(parameters('customName')), toLower(format('cosmos-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location'))), parameters('customName'))]",
+            "peLocation": "[if(empty(parameters('privateEndpointLocation')), parameters('location'), parameters('privateEndpointLocation'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.DocumentDB/databaseAccounts",
+              "apiVersion": "2024-11-15",
+              "name": "[variables('accountName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "kind": "[parameters('kind')]",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": {
+                "copy": [
+                  {
+                    "name": "ipRules",
+                    "count": "[length(if(parameters('publicNetworkAccessEnabled'), parameters('ipRangeFilter'), createArray()))]",
+                    "input": {
+                      "ipAddressOrRange": "[if(parameters('publicNetworkAccessEnabled'), parameters('ipRangeFilter'), createArray())[copyIndex('ipRules')]]"
+                    }
+                  }
+                ],
+                "databaseAccountOfferType": "Standard",
+                "enableAutomaticFailover": "[parameters('automaticFailoverEnabled')]",
+                "enableFreeTier": "[parameters('freeTierEnabled')]",
+                "disableLocalAuth": "[not(parameters('localAuthenticationEnabled'))]",
+                "publicNetworkAccess": "[if(parameters('publicNetworkAccessEnabled'), 'Enabled', 'Disabled')]",
+                "networkAclBypass": "None",
+                "networkAclBypassResourceIds": [],
+                "minimalTlsVersion": "Tls12",
+                "consistencyPolicy": {
+                  "defaultConsistencyLevel": "[parameters('consistencyLevel')]"
+                },
+                "locations": [
+                  {
+                    "locationName": "[parameters('location')]",
+                    "failoverPriority": 0,
+                    "isZoneRedundant": "[parameters('zoneRedundant')]"
+                  }
+                ],
+                "capabilities": []
+              }
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "[parameters('subresourceName')]"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('privateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('accountName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('accountName'))]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[variables('accountName')]"
+            },
+            "documentEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('accountName')), '2024-11-15').documentEndpoint]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('accountName')), '2024-11-15', 'full').identity.principalId]"
+            },
+            "privateEndpointId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}', variables('accountName')), 64)), '2025-04-01').outputs.id.value]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "deploy-search",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[parameters('baseName')]"
+          },
+          "environment": {
+            "value": "[parameters('environment')]"
+          },
+          "location": {
+            "value": "[variables('effectiveAiSearchLocation')]"
+          },
+          "privateEndpointLocation": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "customName": {
+            "value": "[parameters('aiSearchName')]"
+          },
+          "sku": {
+            "value": "standard"
+          },
+          "publicNetworkAccessEnabled": {
+            "value": "[parameters('enablePublicNetworkAccess')]"
+          },
+          "allowedIps": {
+            "value": "[variables('allowedIps')]"
+          },
+          "subnetId": {
+            "value": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectiveBaseRg')), 'Microsoft.Network/virtualNetworks/subnets', variables('effectiveVnetName'), variables('effectiveSearchSubnetName'))]"
+          },
+          "privateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', variables('dnsSubForId'), variables('effectiveDnsRg')), 'Microsoft.Network/privateDnsZones', parameters('searchPrivateDnsZoneName')))), createObject('value', createArray()))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "8650872132707719633"
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Short project identifier."
+              }
+            },
+            "environment": {
+              "type": "string",
+              "metadata": {
+                "description": "Environment suffix."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure region for the search service. Its private endpoint uses `privateEndpointLocation` when that is set."
+              }
+            },
+            "privateEndpointLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Azure region for the private endpoint. Private endpoints must be in the VNet's region, which can differ from the search service's region (`location`). Blank (default) = `location`."
+              }
+            },
+            "sku": {
+              "type": "string",
+              "defaultValue": "basic",
+              "allowedValues": [
+                "free",
+                "basic",
+                "standard",
+                "standard2",
+                "standard3",
+                "storage_optimized_l1",
+                "storage_optimized_l2"
+              ],
+              "metadata": {
+                "description": "Search service SKU."
+              }
+            },
+            "publicNetworkAccessEnabled": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Enable public network access. Combine with allowedIps for the deployer-IP allowlist pattern."
+              }
+            },
+            "allowedIps": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "IPv4 addresses / CIDR ranges allowed on the public endpoint."
+              }
+            },
+            "localAuthenticationEnabled": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Whether admin/query API keys can be used to authenticate. Defaults to false (Entra ID / RBAC only)."
+              }
+            },
+            "subnetId": {
+              "type": "string",
+              "metadata": {
+                "description": "Subnet ID where the PE lives."
+              }
+            },
+            "privateDnsZoneIds": {
+              "type": "array",
+              "metadata": {
+                "description": "Private DNS zone IDs for the searchService PE."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags applied to the search service and PE."
+              }
+            },
+            "customName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Full search service name override. When set (non-empty) this wins over the derived `srch-<baseName>-<environment>-<location>` convention. Use to resolve global-name collisions or match an existing platform-team naming standard. Empty string (default) triggers the derived-name path."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "searchIpRules",
+                "count": "[length(if(parameters('publicNetworkAccessEnabled'), parameters('allowedIps'), createArray()))]",
+                "input": {
+                  "value": "[if(parameters('publicNetworkAccessEnabled'), parameters('allowedIps'), createArray())[copyIndex('searchIpRules')]]"
+                }
+              }
+            ],
+            "searchName": "[if(empty(parameters('customName')), toLower(format('srch-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location'))), parameters('customName'))]",
+            "peLocation": "[if(empty(parameters('privateEndpointLocation')), parameters('location'), parameters('privateEndpointLocation'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Search/searchServices",
+              "apiVersion": "2024-06-01-preview",
+              "name": "[variables('searchName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "[parameters('sku')]"
+              },
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": "[union(createObject('replicaCount', 1, 'partitionCount', 1, 'hostingMode', 'default', 'publicNetworkAccess', if(parameters('publicNetworkAccessEnabled'), 'enabled', 'disabled'), 'disableLocalAuth', not(parameters('localAuthenticationEnabled')), 'networkRuleSet', createObject('bypass', if(parameters('publicNetworkAccessEnabled'), 'AzureServices', 'None'), 'ipRules', variables('searchIpRules'))), if(parameters('localAuthenticationEnabled'), createObject('authOptions', createObject('aadOrApiKey', createObject('aadAuthFailureMode', 'http401WithBearerChallenge'))), createObject()))]"
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}', variables('searchName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}', variables('searchName'))]"
+                  },
+                  "location": {
+                    "value": "[variables('peLocation')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.Search/searchServices', variables('searchName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "searchService"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('privateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Search/searchServices', variables('searchName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Search/searchServices', variables('searchName'))]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[variables('searchName')]"
+            },
+            "endpoint": {
+              "type": "string",
+              "value": "[format('https://{0}.search.windows.net', variables('searchName'))]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Search/searchServices', variables('searchName')), '2024-06-01-preview', 'full').identity.principalId]"
+            },
+            "privateEndpointId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}', variables('searchName')), 64)), '2025-04-01').outputs.id.value]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "deploy-cognitive",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[parameters('baseName')]"
+          },
+          "environment": {
+            "value": "[parameters('environment')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "customName": {
+            "value": "[parameters('cognitiveAccountName')]"
+          },
+          "kind": {
+            "value": "AIServices"
+          },
+          "skuName": {
+            "value": "S0"
+          },
+          "customSubdomainName": {
+            "value": "[variables('effectiveCognitiveSubdomain')]"
+          },
+          "projectManagementEnabled": {
+            "value": true
+          },
+          "publicNetworkAccessEnabled": {
+            "value": "[parameters('enablePublicNetworkAccess')]"
+          },
+          "networkAclsDefaultAction": {
+            "value": "Deny"
+          },
+          "networkAclsBypass": "[if(parameters('enablePublicNetworkAccess'), createObject('value', 'AzureServices'), createObject('value', 'None'))]",
+          "networkAclsIpRules": {
+            "value": "[variables('allowedIps')]"
+          },
+          "subnetId": {
+            "value": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectiveBaseRg')), 'Microsoft.Network/virtualNetworks/subnets', variables('effectiveVnetName'), variables('effectiveCognitiveSubnetName'))]"
+          },
+          "privateDnsZoneIds": "[if(parameters('managePrivateDnsZoneGroups'), createObject('value', variables('cognitiveDnsZoneIds')), createObject('value', createArray()))]",
+          "agentSubnetId": {
+            "value": "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('effectiveBaseRg')), 'Microsoft.Network/virtualNetworks/subnets', variables('effectiveVnetName'), variables('effectiveAgentSubnetName'))]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "10435918378522697316"
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Short project identifier."
+              }
+            },
+            "environment": {
+              "type": "string",
+              "metadata": {
+                "description": "Environment suffix."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure location."
+              }
+            },
+            "kind": {
+              "type": "string",
+              "defaultValue": "AIServices",
+              "metadata": {
+                "description": "Cognitive Services kind. Use \"AIServices\" for AI Foundry."
+              }
+            },
+            "skuName": {
+              "type": "string",
+              "defaultValue": "S0",
+              "metadata": {
+                "description": "SKU name."
+              }
+            },
+            "customSubdomainName": {
+              "type": "string",
+              "metadata": {
+                "description": "Custom subdomain / privatelink hostname prefix for the account. Required for Entra ID / MI auth and for a PE to be attachable."
+              }
+            },
+            "projectManagementEnabled": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Enable Foundry project management on the account."
+              }
+            },
+            "publicNetworkAccessEnabled": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Enable public network access. Combine with networkAclsDefaultAction=Deny + networkAclsIpRules for the deployer-IP allowlist pattern."
+              }
+            },
+            "networkAclsDefaultAction": {
+              "type": "string",
+              "defaultValue": "Deny",
+              "allowedValues": [
+                "Allow",
+                "Deny"
+              ],
+              "metadata": {
+                "description": "Default action for network ACLs on the public endpoint."
+              }
+            },
+            "networkAclsBypass": {
+              "type": "string",
+              "defaultValue": "AzureServices",
+              "allowedValues": [
+                "AzureServices",
+                "None"
+              ],
+              "metadata": {
+                "description": "Trusted-service bypass for explicit public mode. Forced to None when publicNetworkAccessEnabled=false; private access uses private endpoints."
+              }
+            },
+            "networkAclsIpRules": {
+              "type": "array",
+              "defaultValue": [],
+              "metadata": {
+                "description": "IPv4 addresses allowed on the public endpoint. Bare IPs only -- Cognitive Services rejects /31 and /32 CIDR notation."
+              }
+            },
+            "localAuthEnabled": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Enable local (key) auth. Defaults to false."
+              }
+            },
+            "subnetId": {
+              "type": "string",
+              "metadata": {
+                "description": "Subnet ID where the account PE lives."
+              }
+            },
+            "privateDnsZoneIds": {
+              "type": "array",
+              "metadata": {
+                "description": "Private DNS zone IDs for the \"account\" subresource PE (3 zones: cognitiveservices, openai, services.ai)."
+              }
+            },
+            "agentSubnetId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional subnet ID for Foundry Agent Service network injection. When set, agent-runtime compute is injected into this subnet. Must be delegated to Microsoft.App/environments."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags applied to the account and PE."
+              }
+            },
+            "customName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Full account name override. When set (non-empty) this wins over the derived `ais-<baseName>-<environment>-<location>` convention. Note: this is the ARM resource name (RG-scoped) -- for the globally-unique DNS prefix use `customSubdomainName`. Empty string (default) triggers the derived-name path."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "cognitiveIpRules",
+                "count": "[length(if(parameters('publicNetworkAccessEnabled'), parameters('networkAclsIpRules'), createArray()))]",
+                "input": {
+                  "value": "[if(parameters('publicNetworkAccessEnabled'), parameters('networkAclsIpRules'), createArray())[copyIndex('cognitiveIpRules')]]"
+                }
+              }
+            ],
+            "accountName": "[if(empty(parameters('customName')), toLower(format('ais-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location'))), parameters('customName'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.CognitiveServices/accounts",
+              "apiVersion": "2025-06-01",
+              "name": "[variables('accountName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "kind": "[parameters('kind')]",
+              "sku": {
+                "name": "[parameters('skuName')]"
+              },
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": "[union(createObject('customSubDomainName', parameters('customSubdomainName'), 'allowProjectManagement', parameters('projectManagementEnabled'), 'disableLocalAuth', not(parameters('localAuthEnabled')), 'publicNetworkAccess', if(parameters('publicNetworkAccessEnabled'), 'Enabled', 'Disabled'), 'networkAcls', createObject('defaultAction', parameters('networkAclsDefaultAction'), 'bypass', if(parameters('publicNetworkAccessEnabled'), parameters('networkAclsBypass'), 'None'), 'ipRules', variables('cognitiveIpRules'), 'virtualNetworkRules', createArray())), if(empty(parameters('agentSubnetId')), createObject(), createObject('networkInjections', createArray(createObject('scenario', 'agent', 'subnetArmId', parameters('agentSubnetId'), 'useMicrosoftManagedNetwork', false())))))]"
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[take(format('pe-{0}', variables('accountName')), 64)]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('pe-{0}', variables('accountName'))]"
+                  },
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "targetResourceId": {
+                    "value": "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+                  },
+                  "subresourceNames": {
+                    "value": [
+                      "account"
+                    ]
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "privateDnsZoneIds": {
+                    "value": "[parameters('privateDnsZoneIds')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.46.1.21595",
+                      "templateHash": "16254176186944031612"
+                    }
+                  },
+                  "parameters": {
+                    "name": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Private endpoint name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "defaultValue": "[resourceGroup().location]",
+                      "metadata": {
+                        "description": "Azure location."
+                      }
+                    },
+                    "targetResourceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the target service (e.g. storage account, cosmos, cognitive account)."
+                      }
+                    },
+                    "subresourceNames": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of subresource / groupId names to connect (e.g. [\"blob\"], [\"account\"], [\"Sql\"])."
+                      }
+                    },
+                    "subnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource ID of the subnet where the PE NIC lives."
+                      }
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "metadata": {
+                        "description": "List of private DNS zone resource IDs that the PE registers its A record(s) in."
+                      }
+                    },
+                    "dnsZoneGroupName": {
+                      "type": "string",
+                      "defaultValue": "default",
+                      "metadata": {
+                        "description": "Optional. Custom name for the DNS zone group. Defaults to `default`."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to the PE."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "[format('{0}-conn', parameters('name'))]",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('targetResourceId')]",
+                              "groupIds": "[parameters('subresourceNames')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[not(empty(parameters('privateDnsZoneIds')))]",
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), parameters('dnsZoneGroupName'))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(parameters('privateDnsZoneIds'))]",
+                            "input": {
+                              "name": "[format('config-{0}', copyIndex('privateDnsZoneConfigs'))]",
+                              "properties": {
+                                "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "id": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                    },
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[variables('accountName')]"
+            },
+            "endpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.CognitiveServices/accounts', variables('accountName')), '2025-06-01').endpoint]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.CognitiveServices/accounts', variables('accountName')), '2025-06-01', 'full').identity.principalId]"
+            },
+            "privateEndpointId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', take(format('pe-{0}', variables('accountName')), 64)), '2025-04-01').outputs.id.value]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployFoundryProject')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "deploy-foundry-project",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[parameters('baseName')]"
+          },
+          "environment": {
+            "value": "[parameters('environment')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "cognitiveAccountName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-cognitive'), '2025-04-01').outputs.name.value]"
+          },
+          "storageAccountName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-storage'), '2025-04-01').outputs.name.value]"
+          },
+          "storageBlobEndpoint": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-storage'), '2025-04-01').outputs.blobEndpoint.value]"
+          },
+          "cosmosAccountName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-cosmos'), '2025-04-01').outputs.name.value]"
+          },
+          "cosmosDbDocumentEndpoint": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-cosmos'), '2025-04-01').outputs.documentEndpoint.value]"
+          },
+          "aiSearchName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-search'), '2025-04-01').outputs.name.value]"
+          },
+          "aiSearchEndpoint": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-search'), '2025-04-01').outputs.endpoint.value]"
+          },
+          "storageLocation": {
+            "value": "[variables('effectiveStorageLocation')]"
+          },
+          "cosmosLocation": {
+            "value": "[variables('effectiveCosmosLocation')]"
+          },
+          "aiSearchLocation": {
+            "value": "[variables('effectiveAiSearchLocation')]"
+          },
+          "enableCapabilityHost": {
+            "value": true
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "13660294930060784908"
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Short project identifier (e.g. \"ai-foundry\")."
+              }
+            },
+            "environment": {
+              "type": "string",
+              "metadata": {
+                "description": "Environment suffix (e.g. \"dev\")."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Azure location."
+              }
+            },
+            "projectName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional override for the project name. Default: proj-<baseName>-<environment>-<location>."
+              }
+            },
+            "displayName": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional Foundry project display name. Default matches projectName."
+              }
+            },
+            "projectDescription": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional description shown in the Foundry portal."
+              }
+            },
+            "cognitiveAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the parent Cognitive Services / AIServices account (created by cognitive_account module)."
+              }
+            },
+            "storageAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the Storage account backing the project."
+              }
+            },
+            "storageBlobEndpoint": {
+              "type": "string",
+              "metadata": {
+                "description": "Primary blob endpoint of the storage account (e.g. https://<name>.blob.core.windows.net/)."
+              }
+            },
+            "cosmosAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the Cosmos DB account backing the project."
+              }
+            },
+            "cosmosDbDocumentEndpoint": {
+              "type": "string",
+              "metadata": {
+                "description": "Cosmos DB document endpoint (e.g. https://<name>.documents.azure.com:443/)."
+              }
+            },
+            "aiSearchName": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the AI Search service backing the project."
+              }
+            },
+            "aiSearchEndpoint": {
+              "type": "string",
+              "metadata": {
+                "description": "AI Search endpoint (e.g. https://<name>.search.windows.net)."
+              }
+            },
+            "storageLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Region of the Storage account, recorded in the storage connection metadata. Blank (default) = `location`. Pass the exact value the account was created with."
+              }
+            },
+            "cosmosLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Region of the Cosmos DB account, recorded in the Cosmos connection metadata. Blank (default) = `location`. Pass the exact value the account was created with."
+              }
+            },
+            "aiSearchLocation": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Region of the AI Search service, recorded in the AI Search connection metadata. Blank (default) = `location`. Pass the exact value the service was created with."
+              }
+            },
+            "enableCapabilityHost": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Create the account + project capability hosts (Foundry Agent Service Standard Setup). Set false to defer."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags applied to created resources."
+              }
+            }
+          },
+          "variables": {
+            "derivedProjectName": "[format('proj-{0}-{1}-{2}', parameters('baseName'), parameters('environment'), parameters('location'))]",
+            "effectiveProjectName": "[if(empty(parameters('projectName')), variables('derivedProjectName'), parameters('projectName'))]",
+            "effectiveDisplayName": "[if(empty(parameters('displayName')), variables('effectiveProjectName'), parameters('displayName'))]",
+            "storageConnectionLocation": "[if(empty(parameters('storageLocation')), parameters('location'), parameters('storageLocation'))]",
+            "cosmosConnectionLocation": "[if(empty(parameters('cosmosLocation')), parameters('location'), parameters('cosmosLocation'))]",
+            "aiSearchConnectionLocation": "[if(empty(parameters('aiSearchLocation')), parameters('location'), parameters('aiSearchLocation'))]",
+            "cosmosBuiltInDataContributorRoleDefinitionId": "00000000-0000-0000-0000-000000000002",
+            "roleIds": {
+              "cosmosDbOperator": "230815da-be43-4aae-9cb4-875f7bd000aa",
+              "storageAccountContributor": "17d1049b-9a84-46fb-8f53-869881c3d3ab",
+              "searchIndexDataContributor": "8ebe5a00-799e-43f5-93ac-243d3dce84a7",
+              "searchServiceContributor": "7ca78c08-252a-4471-8644-bb5ff32d4ba0",
+              "storageBlobDataContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+              "storageBlobDataOwner": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.CognitiveServices/accounts/projects",
+              "apiVersion": "2025-04-01-preview",
+              "name": "[format('{0}/{1}', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": {
+                "description": "[parameters('projectDescription')]",
+                "displayName": "[variables('effectiveDisplayName')]"
+              }
+            },
+            {
+              "type": "Microsoft.CognitiveServices/accounts/connections",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}', parameters('cognitiveAccountName'), 'conn-storage')]",
+              "properties": {
+                "authType": "AAD",
+                "category": "AzureStorageAccount",
+                "target": "[parameters('storageBlobEndpoint')]",
+                "isSharedToAll": true,
+                "metadata": {
+                  "ApiType": "Azure",
+                  "ResourceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+                  "Location": "[variables('storageConnectionLocation')]"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.CognitiveServices/accounts/connections",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}', parameters('cognitiveAccountName'), 'conn-cosmos')]",
+              "properties": {
+                "authType": "AAD",
+                "category": "CosmosDb",
+                "target": "[parameters('cosmosDbDocumentEndpoint')]",
+                "isSharedToAll": true,
+                "metadata": {
+                  "ApiType": "Azure",
+                  "ResourceId": "[resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName'))]",
+                  "Location": "[variables('cosmosConnectionLocation')]"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.CognitiveServices/accounts/connections",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/{1}', parameters('cognitiveAccountName'), 'conn-aisearch')]",
+              "properties": {
+                "authType": "AAD",
+                "category": "CognitiveSearch",
+                "target": "[parameters('aiSearchEndpoint')]",
+                "isSharedToAll": true,
+                "metadata": {
+                  "ApiType": "Azure",
+                  "ResourceId": "[resourceId('Microsoft.Search/searchServices', parameters('aiSearchName'))]",
+                  "Location": "[variables('aiSearchConnectionLocation')]"
+                }
+              }
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').cosmosDbOperator)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').cosmosDbOperator)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageAccountContributor)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').storageAccountContributor)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Search/searchServices', parameters('aiSearchName'))]",
+              "name": "[guid(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').searchIndexDataContributor)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').searchIndexDataContributor)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Search/searchServices', parameters('aiSearchName'))]",
+              "name": "[guid(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').searchServiceContributor)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').searchServiceContributor)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageBlobDataContributor)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').storageBlobDataContributor)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageBlobDataOwner)]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleIds').storageBlobDataOwner)]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+              "apiVersion": "2024-11-15",
+              "name": "[format('{0}/{1}', parameters('cosmosAccountName'), guid(resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('cosmosBuiltInDataContributorRoleDefinitionId')))]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]",
+                "roleDefinitionId": "[format('{0}/sqlRoleDefinitions/{1}', resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), variables('cosmosBuiltInDataContributorRoleDefinitionId'))]",
+                "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName'))]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enableCapabilityHost')]",
+              "type": "Microsoft.CognitiveServices/accounts/projects/capabilityHosts",
+              "apiVersion": "2025-10-01-preview",
+              "name": "[format('{0}/{1}/{2}', parameters('cognitiveAccountName'), variables('effectiveProjectName'), 'default')]",
+              "properties": {
+                "storageConnections": [
+                  "conn-storage"
+                ],
+                "threadStorageConnections": [
+                  "conn-cosmos"
+                ],
+                "vectorStoreConnections": [
+                  "conn-aisearch"
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.CognitiveServices/accounts/connections', parameters('cognitiveAccountName'), 'conn-cosmos')]",
+                "[resourceId('Microsoft.CognitiveServices/accounts/connections', parameters('cognitiveAccountName'), 'conn-aisearch')]",
+                "[resourceId('Microsoft.CognitiveServices/accounts/connections', parameters('cognitiveAccountName'), 'conn-storage')]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments', parameters('cosmosAccountName'), guid(resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('cosmosBuiltInDataContributorRoleDefinitionId')))]",
+                "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]",
+                "[extensionResourceId(resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.DocumentDB/databaseAccounts', parameters('cosmosAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').cosmosDbOperator))]",
+                "[extensionResourceId(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').searchIndexDataContributor))]",
+                "[extensionResourceId(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Search/searchServices', parameters('aiSearchName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').searchServiceContributor))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageBlobDataContributor))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageBlobDataOwner))]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName')), resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), variables('roleIds').storageAccountContributor))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "projectId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+            },
+            "projectName": {
+              "type": "string",
+              "value": "[variables('effectiveProjectName')]"
+            },
+            "projectPrincipalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('cognitiveAccountName'), variables('effectiveProjectName')), '2025-04-01-preview', 'full').identity.principalId]"
+            },
+            "foundryProjectEndpoint": {
+              "type": "string",
+              "value": "[format('https://{0}.services.ai.azure.com/api/projects/{1}', parameters('cognitiveAccountName'), variables('effectiveProjectName'))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'deploy-cognitive')]",
+        "[resourceId('Microsoft.Resources/deployments', 'deploy-cosmos')]",
+        "[resourceId('Microsoft.Resources/deployments', 'deploy-search')]",
+        "[resourceId('Microsoft.Resources/deployments', 'deploy-storage')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "storageAccountName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-storage'), '2025-04-01').outputs.name.value]"
+    },
+    "cosmosAccountName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-cosmos'), '2025-04-01').outputs.name.value]"
+    },
+    "aiSearchName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-search'), '2025-04-01').outputs.name.value]"
+    },
+    "storageLocation": {
+      "type": "string",
+      "value": "[variables('effectiveStorageLocation')]"
+    },
+    "cosmosLocation": {
+      "type": "string",
+      "value": "[variables('effectiveCosmosLocation')]"
+    },
+    "aiSearchLocation": {
+      "type": "string",
+      "value": "[variables('effectiveAiSearchLocation')]"
+    },
+    "cognitiveAccountName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'deploy-cognitive'), '2025-04-01').outputs.name.value]"
+    },
+    "foundryProjectEndpoint": {
+      "type": "string",
+      "value": "[if(parameters('deployFoundryProject'), reference(resourceId('Microsoft.Resources/deployments', 'deploy-foundry-project'), '2025-04-01').outputs.foundryProjectEndpoint.value, '')]"
+    },
+    "privateEndpointIds": {
+      "type": "array",
+      "value": "[concat(reference(resourceId('Microsoft.Resources/deployments', 'deploy-storage'), '2025-04-01').outputs.privateEndpointIds.value, createArray(reference(resourceId('Microsoft.Resources/deployments', 'deploy-cognitive'), '2025-04-01').outputs.privateEndpointId.value, reference(resourceId('Microsoft.Resources/deployments', 'deploy-cosmos'), '2025-04-01').outputs.privateEndpointId.value, reference(resourceId('Microsoft.Resources/deployments', 'deploy-search'), '2025-04-01').outputs.privateEndpointId.value))]"
+    }
+  }
+}

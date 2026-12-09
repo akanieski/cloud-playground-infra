@@ -35,7 +35,7 @@ param publicNetworkAccessEnabled bool = true
 @allowed(['Allow', 'Deny'])
 param networkAclsDefaultAction string = 'Deny'
 
-@description('Trusted-service bypass for explicit public mode. Forced to None when publicNetworkAccessEnabled=false; private access uses private endpoints.')
+@description('Bypass setting for network ACLs. Foundry needs AzureServices bypass so Microsoft-managed control-plane can reach the account.')
 @allowed(['AzureServices', 'None'])
 param networkAclsBypass string = 'AzureServices'
 
@@ -67,7 +67,7 @@ param customName string = ''
 var accountName = empty(customName) ? toLower('ais-${baseName}-${environment}-${location}') : customName
 
 // Pre-computed IP-rule set (avoids BCP138 -- can't nest for-expressions inside union()).
-var cognitiveIpRules = [for ip in (publicNetworkAccessEnabled ? networkAclsIpRules : []): {
+var cognitiveIpRules = [for ip in networkAclsIpRules: {
   value: ip
 }]
 
@@ -89,7 +89,7 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
     publicNetworkAccess: publicNetworkAccessEnabled ? 'Enabled' : 'Disabled'
     networkAcls: {
       defaultAction: networkAclsDefaultAction
-      bypass: publicNetworkAccessEnabled ? networkAclsBypass : 'None'
+      bypass: networkAclsBypass
       ipRules: cognitiveIpRules
       virtualNetworkRules: []
     }
@@ -128,4 +128,3 @@ output id string = account.id
 output name string = account.name
 output endpoint string = account.properties.endpoint
 output principalId string = account.identity.principalId
-output privateEndpointId string = pe.outputs.id

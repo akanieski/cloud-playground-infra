@@ -65,12 +65,6 @@ param dnsResourceGroupName string = ''
 @description('Subscription ID that owns the private DNS zones. Blank (default) = same subscription as the workload deploy. Set to a different subscription ID when DNS zones live in a central connectivity / hub subscription (enterprise CAF: platform team owns DNS centrally in a hub sub; workload deploys land in a spoke sub in the same tenant). Cross-tenant is NOT supported by Azure private DNS.')
 param dnsSubscriptionId string = ''
 
-@description('Register PE zone groups from this deployment. Disable when HubTeam registers central DNS separately.')
-param managePrivateDnsZoneGroups bool = true
-
-@description('Deploy project, connections, RBAC and capability host. Disable until HubTeam has registered endpoint DNS.')
-param deployFoundryProject bool = true
-
 // --- Name overrides (blank = derive from baseName/environment/location) ---
 
 @description('VNet name. Blank = convention.')
@@ -137,10 +131,10 @@ param searchPrivateDnsZoneName string = 'privatelink.search.windows.net'
 
 // --- Public-endpoint / IP-allowlist controls ---
 
-@description('Public network access for Storage, Cosmos DB, AI Search and Foundry. Disabled by default: private endpoints are required, public IP rules are cleared and trusted-service bypasses are disabled. Keep disabled for redeployments; use a private-connected runner with working private DNS for data-plane operations. True is an explicit legacy lab opt-in, not the private-only architecture.')
-param enablePublicNetworkAccess bool = false
+@description('Master switch for the public endpoint on every workload data-plane service (Storage, Cosmos, AI Search, Foundry). When true (default) the services are reachable via their public FQDN, filtered by the IP allowlist (deployerIp + allowedIpsExtra). When false the public endpoint is disabled entirely on all 4 services -- only VNet-injected agent runtime traffic can reach them via private endpoints. Flip to false to harden the deployment once you\'re done making changes; flip back to true before your next apply that touches Cosmos SQL role assignments or Foundry capability hosts (both of which use the data plane).')
+param enablePublicNetworkAccess bool = true
 
-@description('Optional public IPv4 for explicit legacy public mode only; ignored when enablePublicNetworkAccess=false. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Leave empty for private-connected deployments.')
+@description('Public IPv4 of the machine running the deployment. Bare IPv4 or CIDR /0-/30. Do NOT pass /31 or /32 -- Cognitive Services rejects them; use the bare IP. Pass "" (empty) to skip adding the deployer IP -- required for the private-path deploy (deployer is on a VPN / ExpressRoute / Bastion / VNet-injected runner and reaches the workload FQDNs via the base stack\'s private DNS zones), and also used for the hardening step and CI runs that shouldn\'t advertise their runner IP. See the ai-foundry README\'s "Public path or private path" section for the full lifecycle.')
 param deployerIp string = ''
 
 @description('Additional IPv4 or CIDR entries allowlisted on every workload service (teammates, office ranges, CI runner). Same format rules as deployerIp.')
@@ -196,8 +190,13 @@ var dnsSubForId = empty(dnsSubscriptionId) ? subscription().subscriptionId : dns
 // exactly 3/6 by @minLength/@maxLength decorators, so we can use the param
 // values directly without an "empty -> defaults" fallback.
 
-// Stale public-mode parameters must not retain exceptions in private mode.
-var allowedIps = enablePublicNetworkAccess ? union(empty(deployerIp) ? [] : [deployerIp], allowedIpsExtra) : []
+// Empty deployerIp would silently pass through as "" into the firewall ipRules
+// and be rejected late (or worse, deploy silently with no allowlist). Guard
+// the union to omit empty deployerIp; if BOTH deployerIp and allowedIpsExtra
+// are empty, the resulting allowedIps=[] with default-deny will lock everyone
+// out -- which is a safer failure mode than accidentally allowlisting nothing
+// while claiming to allowlist the deployer.
+var allowedIps = union(empty(deployerIp) ? [] : [deployerIp], allowedIpsExtra)
 
 // ----------------------------------------------------------------------------
 // Existing base-stack resources (looked up by name in `effectiveBaseRg`;
@@ -251,8 +250,6 @@ resource searchDnsZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing =
   scope: resourceGroup(dnsSubForId, effectiveDnsRg)
 }
 
-var cognitiveDnsZoneIds = [for i in range(0, length(cognitivePrivateDnsZoneNames)): cognitiveDnsZones[i].id]
-
 // ----------------------------------------------------------------------------
 // Data-plane services (all with IP allowlist + private endpoint).
 // ----------------------------------------------------------------------------
@@ -274,13 +271,12 @@ module storage '../../../../iac-modules/bicep/storage_account/v1/storage_account
 
     subnetId: snetStorage.id
 
-    enablePrivateEndpoints: true
-    blobPrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[0].id] : []
-    filePrivateDnsZoneIds:  managePrivateDnsZoneGroups ? [storageDnsZones[1].id] : []
-    queuePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[2].id] : []
-    tablePrivateDnsZoneIds: managePrivateDnsZoneGroups ? [storageDnsZones[3].id] : []
-    dfsPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[4].id] : []
-    webPrivateDnsZoneIds:   managePrivateDnsZoneGroups ? [storageDnsZones[5].id] : []
+    blobPrivateDnsZoneIds:  [storageDnsZones[0].id]
+    filePrivateDnsZoneIds:  [storageDnsZones[1].id]
+    queuePrivateDnsZoneIds: [storageDnsZones[2].id]
+    tablePrivateDnsZoneIds: [storageDnsZones[3].id]
+    dfsPrivateDnsZoneIds:   [storageDnsZones[4].id]
+    webPrivateDnsZoneIds:   [storageDnsZones[5].id]
   }
 }
 
@@ -299,7 +295,7 @@ module cosmos '../../../../iac-modules/bicep/cosmos_db/v1/cosmos_db.bicep' = {
     ipRangeFilter: allowedIps
 
     subnetId: snetCosmos.id
-    privateDnsZoneIds: managePrivateDnsZoneGroups ? [cosmosDnsZone.id] : []
+    privateDnsZoneIds: [cosmosDnsZone.id]
   }
 }
 
@@ -319,7 +315,7 @@ module search '../../../../iac-modules/bicep/ai_search/v1/ai_search.bicep' = {
     allowedIps: allowedIps
 
     subnetId: snetSearch.id
-    privateDnsZoneIds: managePrivateDnsZoneGroups ? [searchDnsZone.id] : []
+    privateDnsZoneIds: [searchDnsZone.id]
   }
 }
 
@@ -344,11 +340,11 @@ module cognitive '../../../../iac-modules/bicep/cognitive_account/v1/cognitive_a
 
     publicNetworkAccessEnabled: enablePublicNetworkAccess
     networkAclsDefaultAction: 'Deny'
-    networkAclsBypass: enablePublicNetworkAccess ? 'AzureServices' : 'None'
+    networkAclsBypass: 'AzureServices'
     networkAclsIpRules: allowedIps
 
     subnetId: snetCognitive.id
-    privateDnsZoneIds: managePrivateDnsZoneGroups ? cognitiveDnsZoneIds : []
+    privateDnsZoneIds: [for i in range(0, length(cognitivePrivateDnsZoneNames)): cognitiveDnsZones[i].id]
 
     agentSubnetId: snetAgent.id
   }
@@ -358,7 +354,7 @@ module cognitive '../../../../iac-modules/bicep/cognitive_account/v1/cognitive_a
 // Foundry project + BYO connections + RBAC + capability hosts.
 // ----------------------------------------------------------------------------
 
-module foundryProject '../../../../iac-modules/bicep/foundry_project/v1/foundry_project.bicep' = if (deployFoundryProject) {
+module foundryProject '../../../../iac-modules/bicep/foundry_project/v1/foundry_project.bicep' = {
   name: 'deploy-foundry-project'
   params: {
     baseName: baseName
@@ -396,9 +392,4 @@ output storageLocation string = effectiveStorageLocation
 output cosmosLocation string = effectiveCosmosLocation
 output aiSearchLocation string = effectiveAiSearchLocation
 output cognitiveAccountName string = cognitive.outputs.name
-output foundryProjectEndpoint string = deployFoundryProject ? foundryProject!.outputs.foundryProjectEndpoint : ''
-output privateEndpointIds array = concat(storage.outputs.privateEndpointIds, [
-  cognitive.outputs.privateEndpointId
-  cosmos.outputs.privateEndpointId
-  search.outputs.privateEndpointId
-])
+output foundryProjectEndpoint string = foundryProject.outputs.foundryProjectEndpoint
